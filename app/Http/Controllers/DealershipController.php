@@ -1,0 +1,2596 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Brands;
+use App\Category;
+use App\Contact;
+use App\DealershipClaim;
+use App\DealershipClaimLine;
+use App\DealershipClaimSettlement;
+use App\DealershipCompany;
+use App\Product;
+use App\Transaction;
+use App\TransactionPayment;
+use App\TransactionSellLine;
+use App\User;
+use App\Utils\BusinessUtil;
+use App\Utils\ContactUtil;
+use App\Utils\ModuleUtil;
+use App\Utils\ProductUtil;
+use App\Utils\TransactionUtil;
+use App\Variation;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Yajra\DataTables\Facades\DataTables;
+
+class DealershipController extends Controller
+{
+    protected $businessUtil;
+    protected $transactionUtil;
+    protected $productUtil;
+    protected $moduleUtil;
+    protected $contactUtil;
+
+    public function __construct(
+        BusinessUtil $businessUtil,
+        TransactionUtil $transactionUtil,
+        ProductUtil $productUtil,
+        ModuleUtil $moduleUtil,
+        ContactUtil $contactUtil
+    ) {
+        $this->businessUtil = $businessUtil;
+        $this->transactionUtil = $transactionUtil;
+        $this->productUtil = $productUtil;
+        $this->moduleUtil = $moduleUtil;
+        $this->contactUtil = $contactUtil;
+    }
+
+    // ==========================================
+    // 1. COMPANY MANAGEMENT
+    // ==========================================
+
+    public function companiesIndex(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        if ($request->ajax()) {
+            $companies = DealershipCompany::where('business_id', $business_id)
+                ->with(['supplier'])
+                ->select(['id', 'name', 'code', 'supplier_id', 'contact_person', 'mobile', 'default_commission_percent', 'credit_limit', 'is_active', 'created_at']);
+
+            return Datatables::of($companies)
+                ->addColumn('supplier_name', function ($row) {
+                    return $row->supplier ? $row->supplier->name : '-';
+                })
+                ->addColumn('current_stock_value', function ($row) use ($business_id) {
+                    $stock_value = \Illuminate\Support\Facades\DB::table('products as p')
+                        ->join('variations as v', 'p.id', '=', 'v.product_id')
+                        ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
+                        ->where('p.business_id', $business_id)
+                        ->where('p.company_id', $row->id)
+                        ->selectRaw('COALESCE(SUM(vld.qty_available * COALESCE(NULLIF(v.tp, 0), v.default_sell_price, 0)), 0) as total_val')
+                        ->value('total_val') ?? 0;
+
+                    $color = $stock_value > 0 ? '#16a34a' : ($stock_value < 0 ? '#dc2626' : '#64748b');
+                    return '<span style="color: ' . $color . '; font-weight: 800; font-size: 12.5px;">৳ ' . number_format($stock_value, 2) . '</span>';
+                })
+                ->editColumn('is_active', function ($row) {
+                    return $row->is_active ? '<span class="label bg-green">Active</span>' : '<span class="label bg-red">Inactive</span>';
+                })
+                ->addColumn('action', function ($row) {
+                    $html = '<div class="btn-group">';
+                    $html .= '<a href="' . action([DealershipController::class, 'companyDashboard'], [$row->id]) . '" class="btn btn-xs btn-info" title="Statement & Dashboard"><i class="fa fa-tachometer-alt"></i> Statement</a> ';
+                    $html .= '<button type="button" data-href="' . action([DealershipController::class, 'companiesEdit'], [$row->id]) . '" class="btn btn-xs btn-primary edit_company_button"><i class="glyphicon glyphicon-edit"></i> ' . __('messages.edit') . '</button> ';
+                    $html .= '<button type="button" data-href="' . action([DealershipController::class, 'companiesDestroy'], [$row->id]) . '" class="btn btn-xs btn-danger delete_company_button"><i class="glyphicon glyphicon-trash"></i> ' . __('messages.delete') . '</button>';
+                    $html .= '</div>';
+                    return $html;
+                })
+                ->rawColumns(['current_stock_value', 'is_active', 'action'])
+                ->make(true);
+        }
+
+        return view('dealership.companies.index');
+    }
+
+    public function companiesCreate()
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $suppliers = Contact::where('business_id', $business_id)->whereIn('type', ['supplier', 'both'])->pluck('name', 'id');
+
+        return view('dealership.companies.create', compact('suppliers'));
+    }
+
+    public function companiesStore(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $input = $request->only(['name', 'code', 'supplier_id', 'contact_person', 'mobile', 'email', 'address', 'default_commission_percent', 'credit_limit', 'description', 'is_active']);
+            $input['business_id'] = $business_id;
+            $input['created_by'] = auth()->user()->id;
+            $input['is_active'] = !empty($input['is_active']) ? 1 : 0;
+
+            $company = DealershipCompany::create($input);
+
+            // Auto-sync to Brands table and link products
+            $this->syncCompanyToBrand($company);
+            // Auto-sync to Supplier Contacts table
+            $this->syncCompanyToSupplier($company);
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.company_added_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function companiesEdit($id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $company = DealershipCompany::where('business_id', $business_id)->findOrFail($id);
+        $suppliers = Contact::where('business_id', $business_id)->whereIn('type', ['supplier', 'both'])->pluck('name', 'id');
+
+        return view('dealership.companies.edit', compact('company', 'suppliers'));
+    }
+
+    public function companiesUpdate(Request $request, $id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $company = DealershipCompany::where('business_id', $business_id)->findOrFail($id);
+            $input = $request->only(['name', 'code', 'supplier_id', 'contact_person', 'mobile', 'email', 'address', 'default_commission_percent', 'credit_limit', 'description', 'is_active']);
+            $input['is_active'] = !empty($input['is_active']) ? 1 : 0;
+
+            $company->update($input);
+
+            // Auto-sync to Brands table and link products
+            $this->syncCompanyToBrand($company);
+            // Auto-sync to Supplier Contacts table
+            $this->syncCompanyToSupplier($company);
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.company_updated_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function syncCompanyToSupplier(DealershipCompany $company)
+    {
+        $b_id = $company->business_id;
+        $comp_name = trim($company->name);
+
+        $supplier = null;
+        if (!empty($company->supplier_id)) {
+            $supplier = Contact::where('business_id', $b_id)
+                ->whereIn('type', ['supplier', 'both'])
+                ->find($company->supplier_id);
+        }
+
+        if (!$supplier) {
+            $supplier = Contact::where('business_id', $b_id)
+                ->whereIn('type', ['supplier', 'both'])
+                ->where(function ($q) use ($comp_name) {
+                    $q->where(DB::raw('LOWER(TRIM(name))'), strtolower($comp_name))
+                      ->orWhere(DB::raw('LOWER(TRIM(supplier_business_name))'), strtolower($comp_name));
+                })
+                ->first();
+
+            if (!$supplier) {
+                $commonUtil = new \App\Utils\Util();
+                $ref_count = $commonUtil->setAndGetReferenceCount('contacts', $b_id);
+                $contact_id = $commonUtil->generateReferenceNumber('contacts', $ref_count, $b_id);
+
+                $supplier = Contact::create([
+                    'business_id' => $b_id,
+                    'type' => 'supplier',
+                    'contact_id' => $contact_id,
+                    'name' => $comp_name,
+                    'supplier_business_name' => $comp_name,
+                    'mobile' => !empty($company->mobile) ? $company->mobile : '',
+                    'email' => $company->email ?? null,
+                    'address_line_1' => $company->address ?? null,
+                    'contact_status' => 'active',
+                    'created_by' => auth()->user()->id ?? 1,
+                    'is_default' => 0,
+                ]);
+            }
+
+            $company->supplier_id = $supplier->id;
+            $company->save();
+        }
+
+        return $supplier;
+    }
+
+    public function syncCompanyToBrand(DealershipCompany $company)
+    {
+        $b_id = $company->business_id;
+        $comp_name = trim($company->name);
+
+        $brand = Brands::where('business_id', $b_id)
+            ->where(function ($q) use ($comp_name) {
+                $q->where(DB::raw('LOWER(TRIM(name))'), strtolower($comp_name));
+            })
+            ->first();
+
+        if (!$brand) {
+            $brand = Brands::create([
+                'business_id' => $b_id,
+                'name' => $comp_name,
+                'description' => $company->description,
+                'created_by' => $company->created_by ?? auth()->user()->id ?? 1,
+                'company_id' => $company->id,
+            ]);
+        } else {
+            $brand->company_id = $company->id;
+            $brand->save();
+        }
+
+        // Link products
+        Product::where('business_id', $b_id)
+            ->where('brand_id', $brand->id)
+            ->update(['company_id' => $company->id]);
+
+        Product::where('business_id', $b_id)
+            ->where('company_id', $company->id)
+            ->whereNull('brand_id')
+            ->update(['brand_id' => $brand->id]);
+
+        return $brand;
+    }
+
+    public function companiesSyncAllBrands(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $brands = Brands::where('business_id', $business_id)->get();
+            $created_companies = 0;
+            $updated_companies = 0;
+            $linked_products = 0;
+
+            foreach ($brands as $brand) {
+                $brand_name = trim($brand->name);
+
+                $company = DealershipCompany::where('business_id', $business_id)
+                    ->where(function ($q) use ($brand_name) {
+                        $q->where(DB::raw('LOWER(TRIM(name))'), strtolower($brand_name));
+                    })
+                    ->first();
+
+                if (!$company) {
+                    $clean_code = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', $brand_name), 0, 4));
+                    if (empty($clean_code)) {
+                        $clean_code = 'CO' . rand(10, 99);
+                    }
+
+                    $company = DealershipCompany::create([
+                        'business_id' => $business_id,
+                        'name' => $brand_name,
+                        'code' => $clean_code,
+                        'description' => $brand->description ?? null,
+                        'is_active' => 1,
+                        'created_by' => auth()->user()->id ?? 1,
+                        'default_commission_percent' => 0,
+                        'credit_limit' => 0,
+                    ]);
+                    $created_companies++;
+                } else {
+                    $updated_companies++;
+                }
+
+                if ($brand->company_id != $company->id) {
+                    $brand->company_id = $company->id;
+                    $brand->save();
+                }
+
+                $affected = Product::where('business_id', $business_id)
+                    ->where('brand_id', $brand->id)
+                    ->where(function ($q) use ($company) {
+                        $q->whereNull('company_id')
+                          ->orWhere('company_id', '!=', $company->id);
+                    })
+                    ->update(['company_id' => $company->id]);
+
+                $linked_products += $affected;
+            }
+
+            // Also ensure all existing companies have a matching brand
+            $companies = DealershipCompany::where('business_id', $business_id)->get();
+            foreach ($companies as $comp) {
+                $this->syncCompanyToBrand($comp);
+            }
+
+            return [
+                'success' => true,
+                'msg' => "Successfully synchronized {$created_companies} new Companies from Brands ({$updated_companies} existing verified, {$linked_products} products mapped)."
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            return [
+                'success' => false,
+                'msg' => 'Error: ' . $e->getMessage()
+            ];
+        }
+    }
+
+    public function companiesDestroy($id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $company = DealershipCompany::where('business_id', $business_id)->findOrFail($id);
+
+            $has_transactions = Transaction::where('business_id', $business_id)->where('company_id', $id)->exists();
+            $has_products = Product::where('business_id', $business_id)->where('company_id', $id)->exists();
+            $has_claims = DealershipClaim::where('business_id', $business_id)->where('company_id', $id)->exists();
+
+            if ($has_transactions || $has_products || $has_claims) {
+                return [
+                    'success' => false,
+                    'msg' => 'Cannot delete company with linked products, claims or transactions. Deactivate the company instead.'
+                ];
+            }
+
+            $company->delete();
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.company_deleted_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function companyDashboard($id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $company = DealershipCompany::where('business_id', $business_id)->with(['supplier', 'brands'])->findOrFail($id);
+
+        // 1. Basic Stats
+        $total_products = Product::where('business_id', $business_id)
+            ->where('company_id', $id)
+            ->count();
+
+        // 2. Stock Valuation
+        $stock_query = Product::where('products.business_id', $business_id)
+            ->join('variations as v', 'products.id', '=', 'v.product_id')
+            ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
+            ->leftJoin('units as u', 'products.unit_id', '=', 'u.id')
+            ->leftJoin('categories as cat', 'products.category_id', '=', 'cat.id')
+            ->where('products.company_id', $id)
+            ->select([
+                'products.id',
+                'products.name as product_name',
+                'products.sku',
+                'cat.name as category_name',
+                'u.short_name as unit_name',
+                DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) as dp'),
+                DB::raw('COALESCE(NULLIF(v.tp, 0), v.default_sell_price, 0) as tp'),
+                DB::raw('COALESCE(NULLIF(v.mrp, 0), v.sell_price_inc_tax, v.default_sell_price, 0) as mrp'),
+                DB::raw('COALESCE(SUM(vld.qty_available), 0) as current_stock')
+            ])
+            ->groupBy('products.id', 'products.name', 'products.sku', 'cat.name', 'u.short_name', 'v.dp', 'v.tp', 'v.mrp', 'v.default_purchase_price', 'v.default_sell_price', 'v.sell_price_inc_tax')
+            ->get();
+
+        $stock_valuation_dp = 0;
+        $stock_valuation_tp = 0;
+        $total_stock_units = 0;
+        foreach ($stock_query as $item) {
+            $stock_valuation_dp += ($item->current_stock * $item->dp);
+            $stock_valuation_tp += ($item->current_stock * $item->tp);
+            $total_stock_units += $item->current_stock;
+        }
+
+        // 3. Sales & Collections for this company
+        $transactions = Transaction::where('business_id', $business_id)
+            ->where('type', 'sell')
+            ->where('status', 'final')
+            ->where(function($q) use ($id) {
+                $q->where('company_id', $id)
+                  ->orWhereHas('sell_lines.product', function($pq) use ($id) {
+                      $pq->where('company_id', $id);
+                  });
+            })
+            ->with(['contact', 'payment_lines', 'sale_commission_agent'])
+            ->orderBy('transaction_date', 'desc')
+            ->get();
+
+        $total_sales = $transactions->sum('final_total');
+        $total_collected = 0;
+        foreach ($transactions as $t) {
+            $total_collected += $t->payment_lines->sum('amount');
+        }
+        $total_due = max(0, $total_sales - $total_collected);
+
+        // 4. Purchases
+        $total_purchases = Transaction::where('business_id', $business_id)
+            ->where('type', 'purchase')
+            ->where('status', 'received')
+            ->where('company_id', $id)
+            ->sum('final_total');
+
+        // 5. Claims & Damages
+        $total_claims = DealershipClaim::where('business_id', $business_id)
+            ->where('company_id', $id)
+            ->sum('total_claim_amount');
+
+        $settled_claims = DealershipClaim::where('business_id', $business_id)
+            ->where('company_id', $id)
+            ->where('status', 'settled')
+            ->sum('settled_amount');
+
+        // 6. Fast Moving Products
+        $top_products = TransactionSellLine::join('products as p', 'transaction_sell_lines.product_id', '=', 'p.id')
+            ->join('transactions as t', 'transaction_sell_lines.transaction_id', '=', 't.id')
+            ->where('t.business_id', $business_id)
+            ->where('p.company_id', $id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->select('p.name', 'p.sku', DB::raw('SUM(transaction_sell_lines.quantity) as total_qty'), DB::raw('SUM(transaction_sell_lines.quantity * transaction_sell_lines.unit_price) as total_amount'))
+            ->groupBy('p.id', 'p.name', 'p.sku')
+            ->orderBy('total_amount', 'desc')
+            ->limit(10)
+            ->get();
+
+        // 7. Customer Due Breakdown for this Company
+        $customer_dues = [];
+        foreach ($transactions as $t) {
+            if ($t->contact) {
+                $cid = $t->contact->id;
+                if (!isset($customer_dues[$cid])) {
+                    $customer_dues[$cid] = [
+                        'customer_name' => $t->contact->name,
+                        'mobile' => $t->contact->mobile ?? '—',
+                        'invoices_count' => 0,
+                        'total_sales' => 0,
+                        'total_paid' => 0,
+                        'total_due' => 0,
+                    ];
+                }
+                $paid = $t->payment_lines->sum('amount');
+                $customer_dues[$cid]['invoices_count']++;
+                $customer_dues[$cid]['total_sales'] += $t->final_total;
+                $customer_dues[$cid]['total_paid'] += $paid;
+                $customer_dues[$cid]['total_due'] += ($t->final_total - $paid);
+            }
+        }
+
+        // 8. DSR Breakdown
+        $dsr_breakdown = [];
+        foreach ($transactions as $t) {
+            $dsr_name = $t->sale_commission_agent ? trim($t->sale_commission_agent->first_name . ' ' . $t->sale_commission_agent->last_name) : 'Direct / Walk-In';
+            if (!isset($dsr_breakdown[$dsr_name])) {
+                $dsr_breakdown[$dsr_name] = [
+                    'dsr_name' => $dsr_name,
+                    'invoices_count' => 0,
+                    'total_sales' => 0,
+                    'total_collected' => 0,
+                    'total_due' => 0,
+                ];
+            }
+            $paid = $t->payment_lines->sum('amount');
+            $dsr_breakdown[$dsr_name]['invoices_count']++;
+            $dsr_breakdown[$dsr_name]['total_sales'] += $t->final_total;
+            $dsr_breakdown[$dsr_name]['total_collected'] += $paid;
+            $dsr_breakdown[$dsr_name]['total_due'] += ($t->final_total - $paid);
+        }
+
+        // Recent Invoices (Last 15)
+        $recent_invoices = $transactions->take(15);
+
+        return view('dealership.companies.dashboard', compact(
+            'company',
+            'total_products',
+            'total_stock_units',
+            'stock_valuation_dp',
+            'stock_valuation_tp',
+            'total_sales',
+            'total_collected',
+            'total_due',
+            'total_purchases',
+            'total_claims',
+            'settled_claims',
+            'top_products',
+            'stock_query',
+            'customer_dues',
+            'dsr_breakdown',
+            'recent_invoices'
+        ));
+    }
+
+    // ==========================================
+    // 2. DSR MANAGEMENT & DAILY SHEET
+    // ==========================================
+
+    public function dsrsIndex(Request $request)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+
+        if ($request->ajax()) {
+            $payment_sub = DB::table('transaction_payments')
+                ->select('transaction_id', DB::raw('SUM(amount) as total_paid'))
+                ->groupBy('transaction_id');
+
+            $tx_stats = DB::table('transactions as t')
+                ->leftJoinSub($payment_sub, 'tp', 't.id', '=', 'tp.transaction_id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->select([
+                    DB::raw('COALESCE(t.dsr_user_id, t.commission_agent) as dsr_id'),
+                    DB::raw('SUM(t.final_total) as total_sales'),
+                    DB::raw('SUM(
+                        GREATEST(0, 
+                            t.final_total 
+                            - (COALESCE(t.company_discount_amount, 0) + COALESCE(t.products_damage_amount, 0))
+                            - COALESCE(tp.total_paid, 0)
+                        )
+                    ) as total_due')
+                ])
+                ->groupBy(DB::raw('COALESCE(t.dsr_user_id, t.commission_agent)'));
+
+            $users = User::where('users.business_id', $business_id)
+                ->leftJoinSub($tx_stats, 'tx', 'users.id', '=', 'tx.dsr_id')
+                ->where(function($q) {
+                    $q->where('users.is_dsr', 1)->orWhere('users.is_cmmsn_agnt', 1);
+                })
+                ->select([
+                    'users.id',
+                    'users.username',
+                    'users.surname',
+                    'users.first_name',
+                    'users.last_name',
+                    'users.email',
+                    'users.contact_number',
+                    'users.cmmsn_percent',
+                    'users.dsr_target',
+                    'users.assigned_routes',
+                    'users.status',
+                    DB::raw('COALESCE(tx.total_sales, 0) as total_sales'),
+                    DB::raw('COALESCE(tx.total_due, 0) as total_due')
+                ]);
+
+            return Datatables::of($users)
+                ->addColumn('full_name', function ($row) {
+                    return trim($row->surname . ' ' . $row->first_name . ' ' . $row->last_name);
+                })
+                ->editColumn('cmmsn_percent', function ($row) {
+                    return number_format($row->cmmsn_percent ?? 0, 2) . '%';
+                })
+                ->editColumn('dsr_target', function ($row) {
+                    return '<span class="display_currency" data-currency_symbol="true">' . floatval($row->dsr_target ?? 0) . '</span>';
+                })
+                ->editColumn('total_sales', function ($row) {
+                    return '<span class="display_currency font-bold" data-currency_symbol="true">' . floatval($row->total_sales ?? 0) . '</span>';
+                })
+                ->editColumn('total_due', function ($row) {
+                    $due = floatval($row->total_due ?? 0);
+                    $color = $due > 0 ? 'text-danger font-bold' : 'text-muted';
+                    return '<span class="display_currency ' . $color . '" data-currency_symbol="true">' . $due . '</span>';
+                })
+                ->editColumn('status', function ($row) {
+                    return $row->status == 'active' ? '<span class="label bg-green">Active</span>' : '<span class="label bg-red">Inactive</span>';
+                })
+                ->addColumn('action', function ($row) {
+                    $html = '<div class="btn-group">';
+                    $html .= '<a href="' . action([DealershipController::class, 'dsrDailySheet'], ['dsr_id' => $row->id]) . '" class="btn btn-xs btn-info" title="Daily Sheet"><i class="fa fa-file-invoice"></i> Daily Sheet</a> ';
+                    $html .= '<button type="button" data-href="' . action([DealershipController::class, 'dsrsEdit'], [$row->id]) . '" class="btn btn-xs btn-primary edit_dsr_button"><i class="glyphicon glyphicon-edit"></i> ' . __('messages.edit') . '</button> ';
+                    $html .= '<button type="button" data-href="' . action([DealershipController::class, 'dsrsDestroy'], [$row->id]) . '" class="btn btn-xs btn-danger delete_dsr_button"><i class="glyphicon glyphicon-trash"></i> ' . __('messages.delete') . '</button>';
+                    $html .= '</div>';
+                    return $html;
+                })
+                ->rawColumns(['dsr_target', 'total_sales', 'total_due', 'status', 'action'])
+                ->make(true);
+        }
+
+        return view('dealership.dsrs.index');
+    }
+
+    public function dsrsCreate()
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $companies = DealershipCompany::where('business_id', $business_id)->where('is_active', 1)->pluck('name', 'id');
+
+        return view('dealership.dsrs.create', compact('companies'));
+    }
+
+    public function dsrsStore(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $input = $request->only(['surname', 'first_name', 'last_name', 'email', 'contact_number', 'address_line_1', 'cmmsn_percent', 'dsr_target', 'assigned_routes']);
+            $input['business_id'] = $business_id;
+            $input['is_dsr'] = 1;
+            $input['is_cmmsn_agnt'] = 1;
+            $input['status'] = 'active';
+
+            if (!empty($request->input('assigned_company_ids'))) {
+                $input['assigned_company_ids'] = json_encode($request->input('assigned_company_ids'));
+            }
+
+            if (!empty($request->input('username')) && !empty($request->input('password'))) {
+                $input['username'] = $request->input('username');
+                $input['password'] = Hash::make($request->input('password'));
+                $input['allow_login'] = 1;
+            } else {
+                $input['allow_login'] = 0;
+                $input['username'] = 'dsr_' . time() . '_' . rand(10, 99);
+                $input['password'] = Hash::make(rand(100000, 999999));
+            }
+
+            $user = User::create($input);
+
+            // Auto-sync DSR to Customer Contacts
+            $this->syncDsrToCustomer($user);
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.dsr_added_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function dsrsEdit($id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $dsr = User::where('business_id', $business_id)->findOrFail($id);
+        $companies = DealershipCompany::where('business_id', $business_id)->where('is_active', 1)->pluck('name', 'id');
+
+        $assigned_companies = [];
+        if (!empty($dsr->assigned_company_ids)) {
+            $assigned_companies = is_array($dsr->assigned_company_ids) ? $dsr->assigned_company_ids : json_decode($dsr->assigned_company_ids, true);
+        }
+
+        return view('dealership.dsrs.edit', compact('dsr', 'companies', 'assigned_companies'));
+    }
+
+    public function dsrsUpdate(Request $request, $id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $dsr = User::where('business_id', $business_id)->findOrFail($id);
+            $input = $request->only(['surname', 'first_name', 'last_name', 'email', 'contact_number', 'address_line_1', 'cmmsn_percent', 'dsr_target', 'assigned_routes']);
+
+            if (!empty($request->input('assigned_company_ids'))) {
+                $input['assigned_company_ids'] = json_encode($request->input('assigned_company_ids'));
+            } else {
+                $input['assigned_company_ids'] = null;
+            }
+
+            if (!empty($request->input('password'))) {
+                $input['password'] = Hash::make($request->input('password'));
+            }
+
+            $dsr->update($input);
+
+            // Auto-sync DSR to Customer Contacts
+            $this->syncDsrToCustomer($dsr);
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.dsr_updated_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function syncDsrToCustomer(User $user)
+    {
+        $b_id = $user->business_id;
+        $full_name = trim($user->first_name . ' ' . $user->last_name);
+        if (empty($full_name)) {
+            $full_name = $user->username ?? 'DSR User #' . $user->id;
+        }
+
+        $contact = Contact::where('business_id', $b_id)
+            ->whereIn('type', ['customer', 'both'])
+            ->where(function ($q) use ($user, $full_name) {
+                if (!empty($user->contact_number)) {
+                    $q->where('mobile', $user->contact_number);
+                }
+                $q->orWhere('name', $full_name)
+                  ->orWhere('name', $user->first_name);
+            })
+            ->first();
+
+        if ($contact) {
+            $contact->name = $full_name;
+            $contact->first_name = $user->first_name;
+            $contact->last_name = $user->last_name;
+            $contact->prefix = $user->surname ?? 'Mr.';
+            if (!empty($user->contact_number)) {
+                $contact->mobile = $user->contact_number;
+            }
+            if (!empty($user->email)) {
+                $contact->email = $user->email;
+            }
+            if (!empty($user->address_line_1)) {
+                $contact->address_line_1 = $user->address_line_1;
+            }
+            $contact->contact_status = $user->status ?? 'active';
+            $contact->save();
+            return $contact;
+        } else {
+            $commonUtil = new \App\Utils\Util();
+            $ref_count = $commonUtil->setAndGetReferenceCount('contacts', $b_id);
+            $contact_id = $commonUtil->generateReferenceNumber('contacts', $ref_count, $b_id);
+
+            return Contact::create([
+                'business_id' => $b_id,
+                'type' => 'customer',
+                'contact_id' => $contact_id,
+                'name' => $full_name,
+                'prefix' => $user->surname ?? 'Mr.',
+                'first_name' => $user->first_name,
+                'last_name' => $user->last_name,
+                'mobile' => !empty($user->contact_number) ? $user->contact_number : '',
+                'email' => $user->email ?? null,
+                'address_line_1' => $user->address_line_1 ?? null,
+                'contact_status' => $user->status ?? 'active',
+                'created_by' => $user->id,
+                'is_default' => 0,
+                'credit_limit' => 0,
+            ]);
+        }
+    }
+
+    public function dsrsConvertCustomers(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            // Fetch all customers except Walk-in customer
+            $customers = Contact::where('business_id', $business_id)
+                ->whereIn('type', ['customer', 'both'])
+                ->where(function ($q) {
+                    $q->whereNull('is_default')->orWhere('is_default', 0);
+                })
+                ->where(function ($q) {
+                    $q->whereRaw('LOWER(name) NOT LIKE ?', ['%walk-in%'])
+                      ->whereRaw('LOWER(name) NOT LIKE ?', ['%walk in%'])
+                      ->whereRaw('LOWER(name) NOT LIKE ?', ['%walkin%']);
+                })
+                ->get();
+
+            $created_count = 0;
+            $updated_count = 0;
+
+            foreach ($customers as $customer) {
+                $raw_name = trim($customer->name);
+                $prefix = $customer->prefix ?? 'Mr.';
+                $first_name = $customer->first_name;
+                $last_name = $customer->last_name;
+
+                if (empty($first_name)) {
+                    $name_parts = preg_split('/\s+/', $raw_name);
+                    if (count($name_parts) == 1) {
+                        $first_name = $name_parts[0];
+                        $last_name = '';
+                    } else {
+                        $first_name = $name_parts[0];
+                        $last_name = implode(' ', array_slice($name_parts, 1));
+                    }
+                }
+
+                $route = $customer->city;
+                if (!empty($customer->address_line_1)) {
+                    $route = !empty($route) ? $route . ', ' . $customer->address_line_1 : $customer->address_line_1;
+                }
+                if (empty($route) && !empty($customer->supplier_business_name)) {
+                    $route = $customer->supplier_business_name;
+                }
+
+                $dsr_user = User::where('business_id', $business_id)
+                    ->where(function ($q) use ($customer, $raw_name, $first_name) {
+                        if (!empty($customer->mobile)) {
+                            $q->where('contact_number', $customer->mobile);
+                        }
+                        $q->orWhere(function ($subQ) use ($raw_name, $first_name) {
+                            $subQ->where(DB::raw("TRIM(CONCAT(COALESCE(first_name,''), ' ', COALESCE(last_name,'')))"), $raw_name)
+                                 ->orWhere('first_name', $first_name);
+                        });
+                    })
+                    ->first();
+
+                if ($dsr_user) {
+                    $dsr_user->is_dsr = 1;
+                    $dsr_user->is_cmmsn_agnt = 1;
+                    if (empty($dsr_user->contact_number) && !empty($customer->mobile)) {
+                        $dsr_user->contact_number = $customer->mobile;
+                    }
+                    if (empty($dsr_user->assigned_routes) && !empty($route)) {
+                        $dsr_user->assigned_routes = $route;
+                    }
+                    if (empty($dsr_user->address_line_1) && !empty($customer->address_line_1)) {
+                        $dsr_user->address_line_1 = $customer->address_line_1;
+                    }
+                    $dsr_user->save();
+                    $updated_count++;
+                } else {
+                    $clean_name = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $first_name));
+                    if (empty($clean_name)) {
+                        $clean_name = 'dsr';
+                    }
+                    $username = $clean_name . '_' . rand(100, 999);
+                    while (User::where('username', $username)->exists()) {
+                        $username = $clean_name . '_' . rand(1000, 9999);
+                    }
+
+                    $email = !empty($customer->email) ? $customer->email : null;
+                    if (!empty($email) && User::where('email', $email)->exists()) {
+                        $email = null;
+                    }
+
+                    $dsr_user = User::create([
+                        'business_id' => $business_id,
+                        'surname' => $prefix,
+                        'first_name' => $first_name,
+                        'last_name' => $last_name,
+                        'username' => $username,
+                        'email' => $email,
+                        'password' => Hash::make(rand(100000, 999999)),
+                        'contact_number' => $customer->mobile,
+                        'address_line_1' => $customer->address_line_1,
+                        'user_type' => 'user',
+                        'is_dsr' => 1,
+                        'is_cmmsn_agnt' => 1,
+                        'cmmsn_percent' => 0,
+                        'dsr_target' => 0,
+                        'assigned_routes' => $route,
+                        'status' => 'active',
+                        'allow_login' => 0,
+                    ]);
+                    $created_count++;
+                }
+
+                // Link existing transactions
+                Transaction::where('business_id', $business_id)
+                    ->where('contact_id', $customer->id)
+                    ->whereNull('dsr_user_id')
+                    ->update([
+                        'dsr_user_id' => $dsr_user->id,
+                        'commission_agent' => $dsr_user->id
+                    ]);
+            }
+
+            return [
+                'success' => true,
+                'msg' => "Successfully converted {$created_count} customers to new DSRs and updated {$updated_count} existing representatives."
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            return [
+                'success' => false,
+                'msg' => 'Error: ' . $e->getMessage()
+            ];
+        }
+    }
+
+    public function dsrsDestroy($id)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $dsr = User::where('business_id', $business_id)->findOrFail($id);
+
+            $has_transactions = Transaction::where('business_id', $business_id)
+                ->where(function($q) use ($id) {
+                    $q->where('dsr_user_id', $id)
+                      ->orWhere('commission_agent', $id);
+                })->exists();
+
+            $has_claims = DealershipClaim::where('business_id', $business_id)->where('dsr_user_id', $id)->exists();
+
+            if ($has_transactions || $has_claims) {
+                return [
+                    'success' => false,
+                    'msg' => 'Cannot delete DSR with existing sales, claims or collections history. Deactivate the user instead.'
+                ];
+            }
+
+            $dsr->delete();
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.dsr_deleted_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function parseDateRange(Request $request, $default_start = null, $default_end = null)
+    {
+        $start_date = $request->input('start_date');
+        $end_date = $request->input('end_date');
+        $date_range = $request->input('date_range') ?: $request->input('claim_date_range');
+
+        $commonUtil = new \App\Utils\Util();
+
+        // 1. If start_date and end_date are provided as YYYY-MM-DD
+        if (!empty($start_date) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $start_date) &&
+            !empty($end_date) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $end_date)) {
+            // Valid ISO format
+        } else {
+            // 2. Parse date_range string if available
+            if (!empty($date_range)) {
+                $separator = strpos($date_range, ' ~ ') !== false ? ' ~ ' : (strpos($date_range, ' - ') !== false ? ' - ' : null);
+                if ($separator) {
+                    $dates = explode($separator, $date_range);
+                    if (count($dates) == 2) {
+                        $raw_start = trim($dates[0]);
+                        $raw_end = trim($dates[1]);
+                        $parsed_start = preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw_start) ? $raw_start : $commonUtil->uf_date($raw_start);
+                        $parsed_end = preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw_end) ? $raw_end : $commonUtil->uf_date($raw_end);
+
+                        if (!empty($parsed_start)) {
+                            $start_date = $parsed_start;
+                        }
+                        if (!empty($parsed_end)) {
+                            $end_date = $parsed_end;
+                        }
+                    }
+                }
+            }
+
+            // 3. Fallback check for user format
+            if (!empty($start_date) && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $start_date)) {
+                $start_date = $commonUtil->uf_date($start_date);
+            }
+            if (!empty($end_date) && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $end_date)) {
+                $end_date = $commonUtil->uf_date($end_date);
+            }
+        }
+
+        if (empty($start_date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $start_date)) {
+            $start_date = $default_start ?? date('Y-m-01');
+        }
+        if (empty($end_date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $end_date)) {
+            $end_date = $default_end ?? date('Y-m-d');
+        }
+
+        $user_date_format = session('business.date_format', 'd/m/Y');
+        $date_range_formatted = \Carbon\Carbon::parse($start_date)->format($user_date_format) . ' ~ ' . \Carbon\Carbon::parse($end_date)->format($user_date_format);
+
+        return [
+            'start_date' => $start_date,
+            'end_date' => $end_date,
+            'date_range' => $date_range_formatted,
+        ];
+    }
+
+    public function dsrDailySheet(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        $dsr_id = $request->input('dsr_id');
+        $company_id = $request->input('company_id');
+
+        $parsed = $this->parseDateRange($request, date('Y-01-01'), date('Y-12-31'));
+        $start_date = $parsed['start_date'];
+        $end_date = $parsed['end_date'];
+        $date_range = $parsed['date_range'];
+
+        $dsrs = User::dsrDropdown($business_id, true, false);
+        $companies = DealershipCompany::forDropdown($business_id, true, true);
+        $selected_dsr = !empty($dsr_id) ? User::where('business_id', $business_id)->find($dsr_id) : null;
+
+        $query = Transaction::where('transactions.business_id', $business_id)
+            ->where('transactions.type', 'sell')
+            ->where('transactions.status', 'final')
+            ->with(['contact', 'sale_commission_agent', 'company', 'payment_lines', 'sell_lines.product']);
+
+        if (!empty($start_date)) {
+            $query->whereDate('transactions.transaction_date', '>=', $start_date);
+        }
+        if (!empty($end_date)) {
+            $query->whereDate('transactions.transaction_date', '<=', $end_date);
+        }
+
+        if (!empty($dsr_id)) {
+            $dsr_user = User::find($dsr_id);
+            $matching_contact_ids = [];
+            if ($dsr_user) {
+                $matching_contact_ids = \App\Contact::where('business_id', $business_id)
+                    ->where(function($q) use ($dsr_user) {
+                        $q->where('name', $dsr_user->first_name);
+                        if (!empty($dsr_user->contact_number)) {
+                            $q->orWhere('mobile', $dsr_user->contact_number);
+                        }
+                    })->pluck('id')->toArray();
+            }
+
+            $query->where(function($q) use ($dsr_id, $matching_contact_ids) {
+                $q->where('transactions.commission_agent', $dsr_id)
+                  ->orWhere('transactions.dsr_user_id', $dsr_id);
+                if (!empty($matching_contact_ids)) {
+                    $q->orWhereIn('transactions.contact_id', $matching_contact_ids);
+                }
+            });
+        }
+
+        if (!empty($company_id)) {
+            $query->where(function($q) use ($company_id) {
+                $q->where('transactions.company_id', $company_id)
+                  ->orWhereHas('sell_lines.product', function($pq) use ($company_id) {
+                      $pq->where('products.company_id', $company_id);
+                  });
+            });
+        }
+
+        $transactions = $query->orderBy('transactions.transaction_date', 'desc')->get();
+        $tx_ids = $transactions->pluck('id')->toArray();
+
+        // Financial KPIs
+        $total_sales = $transactions->sum('final_total');
+        $cash_collected = 0;
+        $bank_mfs_collected = 0;
+        $total_collected = 0;
+
+        $total_dealer_discount = 0;
+        $total_company_discount = 0;
+        $total_damage_amount = 0;
+
+        foreach ($transactions as $t) {
+            $total_dealer_discount += floatval($t->discount_amount ?? 0);
+            $total_company_discount += floatval($t->company_discount_amount ?? 0);
+            $total_damage_amount += floatval($t->products_damage_amount ?? 0);
+
+            foreach ($t->payment_lines as $pl) {
+                $amount = floatval($pl->amount);
+                $total_collected += $amount;
+                if ($pl->method == 'cash') {
+                    $cash_collected += $amount;
+                } else {
+                    $bank_mfs_collected += $amount;
+                }
+            }
+        }
+
+        $gross_delivery_sales = $total_sales + $total_dealer_discount + $total_company_discount + $total_damage_amount;
+        $total_due = max(0, $total_sales - $total_collected);
+
+        // 1. Truck / Van Item-wise Load Sheet
+        $items_load_sheet = [];
+        if (!empty($tx_ids)) {
+            $items_query = TransactionSellLine::join('products as p', 'transaction_sell_lines.product_id', '=', 'p.id')
+                ->leftJoin('dealership_companies as c', 'p.company_id', '=', 'c.id')
+                ->leftJoin('units as u', 'p.unit_id', '=', 'u.id')
+                ->whereIn('transaction_sell_lines.transaction_id', $tx_ids);
+
+            if (!empty($company_id)) {
+                $items_query->where('p.company_id', $company_id);
+            }
+
+            $items_load_sheet = $items_query->select([
+                    'p.name as product_name',
+                    'p.sku',
+                    'c.name as company_name',
+                    'u.short_name as unit_name',
+                    DB::raw('SUM(transaction_sell_lines.quantity) as total_delivered_qty'),
+                    DB::raw('SUM(transaction_sell_lines.quantity_returned) as total_returned_qty'),
+                    DB::raw('SUM(transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0)) as total_sold_qty'),
+                    DB::raw('AVG(transaction_sell_lines.unit_price_inc_tax) as avg_unit_price'),
+                    DB::raw('SUM((transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0)) * transaction_sell_lines.unit_price_inc_tax) as total_value')
+                ])
+                ->groupBy('p.id', 'p.name', 'p.sku', 'c.name', 'u.short_name')
+                ->orderBy('total_value', 'desc')
+                ->get();
+        }
+
+        // 2. Retailer Summary
+        $retailer_summary = [];
+        foreach ($transactions as $t) {
+            if ($t->contact) {
+                $cid = $t->contact->id;
+                if (!isset($retailer_summary[$cid])) {
+                    $retailer_summary[$cid] = [
+                        'customer_name' => $t->contact->name,
+                        'mobile' => $t->contact->mobile ?? '—',
+                        'address' => $t->contact->city ?? ($t->contact->landmark ?? '—'),
+                        'invoices_count' => 0,
+                        'total_sales' => 0,
+                        'total_paid' => 0,
+                        'total_due' => 0,
+                    ];
+                }
+                $paid = $t->payment_lines->sum('amount');
+                $retailer_summary[$cid]['invoices_count']++;
+                $retailer_summary[$cid]['total_sales'] += $t->final_total;
+                $retailer_summary[$cid]['total_paid'] += $paid;
+                $retailer_summary[$cid]['total_due'] += ($t->final_total - $paid);
+            }
+        }
+
+        // 3. Company Summary
+        $company_summary = [];
+        foreach ($transactions as $t) {
+            $comp_name = $t->company ? $t->company->name : 'General Dealership';
+            if (!isset($company_summary[$comp_name])) {
+                $company_summary[$comp_name] = [
+                    'company_name' => $comp_name,
+                    'invoices_count' => 0,
+                    'total_sales' => 0,
+                    'total_collected' => 0,
+                    'total_due' => 0
+                ];
+            }
+            $paid = $t->payment_lines->sum('amount');
+            $company_summary[$comp_name]['invoices_count']++;
+            $company_summary[$comp_name]['total_sales'] += $t->final_total;
+            $company_summary[$comp_name]['total_collected'] += $paid;
+            $company_summary[$comp_name]['total_due'] += ($t->final_total - $paid);
+        }
+
+        return view('dealership.dsrs.daily_sheet', compact(
+            'dsrs',
+            'companies',
+            'selected_dsr',
+            'transactions',
+            'dsr_id',
+            'company_id',
+            'start_date',
+            'end_date',
+            'date_range',
+            'gross_delivery_sales',
+            'total_dealer_discount',
+            'total_company_discount',
+            'total_damage_amount',
+            'total_sales',
+            'cash_collected',
+            'bank_mfs_collected',
+            'total_collected',
+            'total_due',
+            'items_load_sheet',
+            'retailer_summary',
+            'company_summary'
+        ));
+    }
+
+    // ==========================================
+    // 3. MULTI-TIER PRICE MANAGER (MRP, DP, TP)
+    // ==========================================
+
+    public function priceManagerIndex(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        $company_id = $request->input('company_id');
+        $search = $request->input('search');
+
+        $companies = DealershipCompany::forDropdown($business_id, true, true);
+
+        $query = Product::where('products.business_id', $business_id)
+            ->join('variations as v', 'products.id', '=', 'v.product_id')
+            ->leftJoin('dealership_companies as c', 'products.company_id', '=', 'c.id')
+            ->leftJoin('brands as b', 'products.brand_id', '=', 'b.id')
+            ->leftJoin('categories as cat', 'products.category_id', '=', 'cat.id')
+            ->select([
+                'products.id as product_id',
+                'products.name as product_name',
+                'products.sku',
+                'v.id as variation_id',
+                'v.name as variation_name',
+                'v.default_purchase_price',
+                'v.sell_price_inc_tax',
+                'v.mrp',
+                'v.dp',
+                'v.tp',
+                'c.name as company_name',
+                'b.name as brand_name',
+                'cat.name as category_name'
+            ]);
+
+        if (!empty($company_id)) {
+            $query->where('products.company_id', $company_id);
+        }
+
+        if (!empty($search)) {
+            $query->where(function($q) use ($search) {
+                $q->where('products.name', 'like', "%{$search}%")
+                  ->orWhere('products.sku', 'like', "%{$search}%")
+                  ->orWhere('v.sub_sku', 'like', "%{$search}%");
+            });
+        }
+
+        $products = $query->paginate(50);
+
+        return view('dealership.pricing.index', compact('companies', 'products', 'company_id', 'search'));
+    }
+
+    public function priceManagerUpdate(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $prices = $request->input('prices', []);
+
+            DB::beginTransaction();
+            foreach ($prices as $variation_id => $price_data) {
+                $variation = Variation::whereHas('product', function($q) use ($business_id) {
+                    $q->where('business_id', $business_id);
+                })->find($variation_id);
+
+                if ($variation) {
+                    $mrp = !empty($price_data['mrp']) ? $price_data['mrp'] : 0;
+                    $dp = !empty($price_data['dp']) ? $price_data['dp'] : 0;
+                    $tp = !empty($price_data['tp']) ? $price_data['tp'] : 0;
+
+                    $variation->mrp = $mrp;
+                    $variation->dp = $dp;
+                    $variation->tp = $tp;
+
+                    // If default_purchase_price is 0, sync with DP
+                    if ($dp > 0 && ($variation->default_purchase_price == 0 || empty($variation->default_purchase_price))) {
+                        $variation->default_purchase_price = $dp;
+                        $variation->dpp_inc_tax = $dp;
+                    }
+
+                    // If sell_price_inc_tax is empty or 0, default to TP or MRP
+                    if ($tp > 0) {
+                        $variation->default_sell_price = $tp;
+                        $variation->sell_price_inc_tax = $tp;
+                    }
+
+                    $variation->save();
+                }
+            }
+            DB::commit();
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.prices_updated_success')
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return redirect()->back()->with('status', $output);
+    }
+
+    // ==========================================
+    // 4. DAMAGE & CLAIMS MANAGEMENT
+    // ==========================================
+
+    public function claimsIndex(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        if ($request->ajax()) {
+            $claims = DealershipClaim::where('dealership_claims.business_id', $business_id)
+                ->join('dealership_companies as c', 'dealership_claims.company_id', '=', 'c.id')
+                ->leftJoin('users as u', 'dealership_claims.dsr_user_id', '=', 'u.id')
+                ->leftJoin('contacts as con', 'dealership_claims.contact_id', '=', 'con.id')
+                ->select([
+                    'dealership_claims.id',
+                    'dealership_claims.claim_no',
+                    'c.name as company_name',
+                    'dealership_claims.claim_type',
+                    'dealership_claims.total_claim_amount',
+                    'dealership_claims.settled_amount',
+                    'dealership_claims.status',
+                    'dealership_claims.claim_date',
+                    'dealership_claims.created_at',
+                    DB::raw("CONCAT(COALESCE(u.surname, ''),' ',COALESCE(u.first_name, ''),' ',COALESCE(u.last_name,'')) as dsr_name"),
+                    'con.name as customer_name'
+                ]);
+
+            return Datatables::of($claims)
+                ->editColumn('status', function ($row) {
+                    $badges = [
+                        'pending' => 'bg-yellow',
+                        'approved' => 'bg-blue',
+                        'settled' => 'bg-green',
+                        'rejected' => 'bg-red'
+                    ];
+                    $badge = $badges[$row->status] ?? 'bg-gray';
+                    return '<span class="label ' . $badge . '">' . ucfirst($row->status) . '</span>';
+                })
+                ->addColumn('action', function ($row) {
+                    $html = '<div class="btn-group">';
+                    $html .= '<a href="' . action([DealershipController::class, 'claimsShow'], [$row->id]) . '" class="btn btn-xs btn-info"><i class="fa fa-eye"></i> View</a> ';
+                    if ($row->status != 'settled') {
+                        $html .= '<button type="button" data-id="' . $row->id . '" data-status="settled" class="btn btn-xs btn-success update_claim_status"><i class="fa fa-check"></i> Settle</button>';
+                    }
+                    $html .= '</div>';
+                    return $html;
+                })
+                ->rawColumns(['status', 'action'])
+                ->make(true);
+        }
+
+        return view('dealership.claims.index');
+    }
+
+    public function claimsCreate()
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $companies = DealershipCompany::forDropdown($business_id, true);
+        $dsrs = User::dsrDropdown($business_id, true);
+        $customers = Contact::where('business_id', $business_id)->whereIn('type', ['customer', 'both'])->pluck('name', 'id');
+        $products = Product::where('business_id', $business_id)->pluck('name', 'id');
+
+        return view('dealership.claims.create', compact('companies', 'dsrs', 'customers', 'products'));
+    }
+
+    public function claimsStore(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+
+        try {
+            $input = $request->only(['company_id', 'dsr_user_id', 'contact_id', 'claim_type', 'claim_date', 'notes']);
+            $input['business_id'] = $business_id;
+            $input['created_by'] = auth()->user()->id;
+            $input['claim_no'] = 'CLM-' . strtoupper(uniqid());
+            $input['status'] = 'pending';
+
+            $line_items = $request->input('lines', []);
+            $valid_lines_count = 0;
+            foreach ($line_items as $line) {
+                if (!empty($line['product_id']) && !empty($line['quantity']) && $line['quantity'] > 0) {
+                    $valid_lines_count++;
+                }
+            }
+
+            if ($valid_lines_count == 0) {
+                return redirect()->back()->with('status', [
+                    'success' => false,
+                    'msg' => 'Please add at least one product with a valid quantity to submit a claim.'
+                ]);
+            }
+
+            $total_amount = 0;
+
+            DB::beginTransaction();
+            $claim = DealershipClaim::create($input);
+
+            foreach ($line_items as $line) {
+                if (!empty($line['product_id']) && !empty($line['quantity'])) {
+                    $variation = Variation::where('product_id', $line['product_id'])->first();
+                    $variation_id = $variation ? $variation->id : 0;
+                    $unit_price = !empty($line['unit_price']) ? $line['unit_price'] : ($variation ? ($variation->dp > 0 ? $variation->dp : $variation->default_purchase_price) : 0);
+                    $subtotal = $unit_price * $line['quantity'];
+                    $total_amount += $subtotal;
+
+                    DealershipClaimLine::create([
+                        'claim_id' => $claim->id,
+                        'product_id' => $line['product_id'],
+                        'variation_id' => $variation_id,
+                        'quantity' => $line['quantity'],
+                        'unit_price' => $unit_price,
+                        'total_amount' => $subtotal,
+                        'reason' => $line['reason'] ?? null
+                    ]);
+                }
+            }
+
+            $claim->total_claim_amount = $total_amount;
+            $claim->save();
+            DB::commit();
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.claim_added_success')
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return redirect()->action([DealershipController::class, 'claimsIndex'])->with('status', $output);
+    }
+
+    public function claimsShow($id)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $claim = DealershipClaim::where('business_id', $business_id)
+            ->with(['company', 'dsr', 'contact', 'lines.product', 'lines.variation'])
+            ->findOrFail($id);
+
+        return view('dealership.claims.show', compact('claim'));
+    }
+
+    public function claimsUpdateStatus(Request $request, $id)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+
+        try {
+            $claim = DealershipClaim::where('business_id', $business_id)->findOrFail($id);
+            $status = $request->input('status');
+            $settled_amount = $request->input('settled_amount', $claim->total_claim_amount);
+
+            $claim->status = $status;
+            if ($status == 'settled') {
+                $claim->settled_amount = $settled_amount;
+                $claim->settlement_date = date('Y-m-d');
+            }
+            $claim->save();
+
+            $output = [
+                'success' => true,
+                'msg' => __('dealership.claim_updated_success')
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $output = [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+
+        return $output;
+    }
+
+    public function claimsSettlementCreate(Request $request)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $company_id = $request->input('company_id');
+        $start_date = $request->input('start_date', date('Y-m-01'));
+        $end_date = $request->input('end_date', date('Y-m-d'));
+
+        $company = DealershipCompany::where('business_id', $business_id)->findOrFail($company_id);
+
+        // Compute authoritative subsidy & outstanding
+        $damage_total = floatval(DB::table('dealership_claims as dc')
+            ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+            ->where('dc.business_id', $business_id)
+            ->where('dc.claim_type', 'damage')
+            ->where('dc.company_id', $company_id)
+            ->where(function($q) use ($start_date, $end_date) {
+                $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+            })
+            ->sum('dc.total_claim_amount') ?? 0);
+
+        $discount_total = floatval(DB::table('transaction_sell_lines as tsl')
+            ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+            ->join('products as p', 'tsl.product_id', '=', 'p.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('p.company_id', $company_id)
+            ->whereDate('t.transaction_date', '>=', $start_date)
+            ->whereDate('t.transaction_date', '<=', $end_date)
+            ->sum(DB::raw('
+                CASE 
+                    WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                    WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                    ELSE 0
+                END
+            ')) ?? 0);
+
+        $total_claimable = $discount_total + $damage_total;
+
+        $settlements_calc = DealershipClaimSettlement::where('business_id', $business_id)
+            ->where('company_id', $company_id)
+            ->whereBetween('settlement_date', [$start_date, $end_date])
+            ->get();
+
+        $total_confirmed_settled = floatval($settlements_calc->whereIn('status', ['received', 'applied'])->sum('amount'));
+        $total_pending_settled = floatval($settlements_calc->where('status', 'pending_inventory_confirmation')->sum('amount'));
+        $outstanding = max(0, $total_claimable - $total_confirmed_settled);
+
+        $accounts = [];
+        if ($this->moduleUtil->isModuleEnabled('account')) {
+            $accounts = \App\Account::forDropdown($business_id, true, false);
+        }
+
+        // Fetch company products with variation and DP price for product replacement lines
+        $products = Product::where('products.business_id', $business_id)
+            ->where('products.company_id', $company_id)
+            ->join('variations as v', 'products.id', '=', 'v.product_id')
+            ->leftJoin('units as u', 'products.unit_id', '=', 'u.id')
+            ->select([
+                'products.id as product_id',
+                'products.name as product_name',
+                'products.sku',
+                'v.id as variation_id',
+                'u.short_name as unit_name',
+                DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) as dp_cost')
+            ])
+            ->orderBy('products.name', 'asc')
+            ->get();
+
+        return view('dealership.claims.partials.settlement_modal', compact(
+            'company',
+            'company_id',
+            'start_date',
+            'end_date',
+            'total_claimable',
+            'total_confirmed_settled',
+            'total_pending_settled',
+            'outstanding',
+            'accounts',
+            'products'
+        ));
+    }
+
+    public function claimsSettlementStore(Request $request)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $user_id = auth()->id();
+
+        try {
+            $company_id = $request->input('company_id');
+            $settlement_date = $request->input('settlement_date', date('Y-m-d'));
+            $settlement_method = $request->input('settlement_method', 'cash');
+            $amount = floatval($request->input('amount', 0));
+            $reference_number = $request->input('reference_number');
+            $payment_account_id = $request->input('payment_account_id');
+            $bank_name = $request->input('bank_name');
+            $provider = $request->input('provider');
+            $credit_note_number = $request->input('credit_note_number');
+            $credit_note_date = $request->input('credit_note_date');
+            $expiry_date = $request->input('expiry_date');
+            $notes = $request->input('notes');
+            $start_date = $request->input('start_date', date('Y-m-01'));
+            $end_date = $request->input('end_date', date('Y-m-d'));
+
+            // 1. Validation: Business ownership of company
+            $company = DealershipCompany::where('business_id', $business_id)->find($company_id);
+            if (!$company) {
+                return [
+                    'success' => false,
+                    'msg' => 'Invalid company selection or unauthorized access.'
+                ];
+            }
+
+            // 2. Validation: Amount > 0
+            if ($amount <= 0) {
+                return [
+                    'success' => false,
+                    'msg' => 'Settlement amount must be greater than zero.'
+                ];
+            }
+
+            // 3. Validation: Settlement Method
+            $valid_methods = ['cash', 'bank_transfer', 'mobile_banking', 'credit_note', 'purchase_adjustment', 'product_replacement', 'other'];
+            if (!in_array($settlement_method, $valid_methods)) {
+                return [
+                    'success' => false,
+                    'msg' => 'Invalid settlement method selected.'
+                ];
+            }
+
+            // Method-specific input mapping
+            if ($settlement_method == 'bank_transfer') {
+                $reference_number = $reference_number ?: $request->input('cheque_number');
+            } elseif ($settlement_method == 'mobile_banking') {
+                $reference_number = $reference_number ?: $request->input('trx_id');
+            } elseif ($settlement_method == 'credit_note') {
+                $reference_number = $credit_note_number ?: $reference_number;
+                $credit_note_date = $credit_note_date ?: $settlement_date;
+            }
+
+            // Product replacement line items validation
+            $replacement_items = [];
+            if ($settlement_method == 'product_replacement' && $request->has('items')) {
+                $raw_items = $request->input('items');
+                $items_total = 0;
+                foreach ($raw_items as $item) {
+                    if (!empty($item['product_id']) && floatval($item['quantity'] ?? 0) > 0) {
+                        $qty = floatval($item['quantity']);
+                        $rate = floatval($item['unit_price'] ?? 0);
+                        $line_total = $qty * $rate;
+                        $items_total += $line_total;
+                        $replacement_items[] = [
+                            'product_id' => $item['product_id'],
+                            'variation_id' => $item['variation_id'] ?? null,
+                            'quantity' => $qty,
+                            'unit_price' => $rate,
+                            'total_amount' => $line_total,
+                            'notes' => $item['notes'] ?? null
+                        ];
+                    }
+                }
+                if (!empty($replacement_items) && abs($items_total - $amount) > 0.05) {
+                    $amount = $items_total; // Reconcile amount with line sum
+                }
+            }
+
+            // 4. Server-side outstanding recalculation inside transaction with row locking
+            DB::beginTransaction();
+
+            $damage_total = floatval(DB::table('dealership_claims as dc')
+                ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+                ->where('dc.business_id', $business_id)
+                ->where('dc.claim_type', 'damage')
+                ->where('dc.company_id', $company_id)
+                ->where(function($q) use ($start_date, $end_date) {
+                    $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+                })
+                ->sum('dc.total_claim_amount') ?? 0);
+
+            $discount_total = floatval(DB::table('transaction_sell_lines as tsl')
+                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where('p.company_id', $company_id)
+                ->whereDate('t.transaction_date', '>=', $start_date)
+                ->whereDate('t.transaction_date', '<=', $end_date)
+                ->sum(DB::raw('
+                    CASE 
+                        WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                        WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                        ELSE 0
+                    END
+                ')) ?? 0);
+
+            $total_claimable = $discount_total + $damage_total;
+
+            $total_confirmed_settled = floatval(DealershipClaimSettlement::where('business_id', $business_id)
+                ->where('company_id', $company_id)
+                ->whereIn('status', ['received', 'applied'])
+                ->whereBetween('settlement_date', [$start_date, $end_date])
+                ->lockForUpdate()
+                ->sum('amount') ?? 0);
+
+            $outstanding = max(0, $total_claimable - $total_confirmed_settled);
+
+            if ($amount > ($outstanding + 0.05)) {
+                DB::rollBack();
+                return [
+                    'success' => false,
+                    'msg' => 'Settlement amount (৳ ' . number_format($amount, 2) . ') exceeds current outstanding balance (৳ ' . number_format($outstanding, 2) . ').'
+                ];
+            }
+
+            $document_path = null;
+            if ($request->hasFile('document')) {
+                $file = $request->file('document');
+                if ($file->isValid()) {
+                    $file_name = 'claim_settlement_' . time() . '_' . rand(1000, 9999) . '.' . $file->getClientOriginalExtension();
+                    $file->move(public_path('uploads/documents'), $file_name);
+                    $document_path = 'uploads/documents/' . $file_name;
+                }
+            }
+
+            // Lifecycle status mapping
+            if ($settlement_method == 'product_replacement') {
+                $status = 'pending_inventory_confirmation';
+            } elseif ($settlement_method == 'purchase_adjustment') {
+                $status = 'applied';
+            } else {
+                $status = 'received';
+            }
+
+            $settlement = DealershipClaimSettlement::create([
+                'business_id' => $business_id,
+                'company_id' => $company_id,
+                'settlement_date' => $settlement_date,
+                'settlement_method' => $settlement_method,
+                'amount' => $amount,
+                'reference_number' => $reference_number,
+                'payment_account_id' => !empty($payment_account_id) ? $payment_account_id : null,
+                'bank_name' => $bank_name,
+                'provider' => $provider,
+                'mobile_banking_provider' => $provider,
+                'credit_note_number' => $credit_note_number,
+                'credit_note_date' => $credit_note_date,
+                'expiry_date' => $expiry_date,
+                'credit_note_expiry_date' => $expiry_date,
+                'applied_at' => ($status == 'applied') ? now() : null,
+                'applied_by' => ($status == 'applied') ? $user_id : null,
+                'status' => $status,
+                'document' => $document_path,
+                'notes' => $notes,
+                'claim_start_date' => $start_date,
+                'claim_end_date' => $end_date,
+                'items_detail' => !empty($replacement_items) ? json_encode($replacement_items) : null,
+                'replacement_items' => !empty($replacement_items) ? json_encode($replacement_items) : null,
+                'created_by' => $user_id
+            ]);
+
+            // Save individual items
+            foreach ($replacement_items as $item_row) {
+                \App\DealershipClaimSettlementItem::create([
+                    'settlement_id' => $settlement->id,
+                    'product_id' => $item_row['product_id'],
+                    'variation_id' => $item_row['variation_id'],
+                    'quantity' => $item_row['quantity'],
+                    'unit_price' => $item_row['unit_price'],
+                    'total_amount' => $item_row['total_amount'],
+                    'notes' => $item_row['notes']
+                ]);
+            }
+
+            DB::commit();
+
+            return [
+                'success' => true,
+                'msg' => 'Principal Claim Settlement of ৳ ' . number_format($amount, 2) . ' recorded successfully (' . ucfirst(str_replace('_', ' ', $status)) . ').'
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            return [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong') . ': ' . $e->getMessage()
+            ];
+        }
+    }
+
+    public function claimsSettlementShow($id)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+
+        $settlement = DealershipClaimSettlement::where('business_id', $business_id)
+            ->with([
+                'company',
+                'creator',
+                'account',
+                'reverser',
+                'appliedBy',
+                'confirmedBy',
+                'items.product',
+                'items.variation'
+            ])
+            ->findOrFail($id);
+
+        $start_date = $settlement->claim_start_date ?? date('Y-m-01', strtotime($settlement->settlement_date));
+        $end_date = $settlement->claim_end_date ?? date('Y-m-t', strtotime($settlement->settlement_date));
+
+        // Compute company statement context
+        $damage_total = floatval(DB::table('dealership_claims as dc')
+            ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+            ->where('dc.business_id', $business_id)
+            ->where('dc.claim_type', 'damage')
+            ->where('dc.company_id', $settlement->company_id)
+            ->where(function($q) use ($start_date, $end_date) {
+                $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+            })
+            ->sum('dc.total_claim_amount') ?? 0);
+
+        $discount_total = floatval(DB::table('transaction_sell_lines as tsl')
+            ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+            ->join('products as p', 'tsl.product_id', '=', 'p.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('p.company_id', $settlement->company_id)
+            ->whereDate('t.transaction_date', '>=', $start_date)
+            ->whereDate('t.transaction_date', '<=', $end_date)
+            ->sum(DB::raw('
+                CASE 
+                    WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                    WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                    ELSE 0
+                END
+            ')) ?? 0);
+
+        $total_claimable = $discount_total + $damage_total;
+
+        $total_confirmed_settled = floatval(DealershipClaimSettlement::where('business_id', $business_id)
+            ->where('company_id', $settlement->company_id)
+            ->whereIn('status', ['received', 'applied'])
+            ->whereBetween('settlement_date', [$start_date, $end_date])
+            ->sum('amount') ?? 0);
+
+        $outstanding = max(0, $total_claimable - $total_confirmed_settled);
+
+        return view('dealership.claims.settlements.show', compact(
+            'settlement',
+            'total_claimable',
+            'total_confirmed_settled',
+            'outstanding',
+            'start_date',
+            'end_date'
+        ));
+    }
+
+    public function claimsSettlementConfirmReceived(Request $request, $id)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $user_id = auth()->id();
+
+        try {
+            DB::beginTransaction();
+
+            $settlement = DealershipClaimSettlement::where('business_id', $business_id)
+                ->lockForUpdate()
+                ->findOrFail($id);
+
+            if ($settlement->status != 'pending_inventory_confirmation') {
+                DB::rollBack();
+                return [
+                    'success' => false,
+                    'msg' => 'Only pending product replacement settlements can be confirmed as received.'
+                ];
+            }
+
+            $grn_reference = $request->input('grn_reference', 'GRN-' . time());
+            $confirm_notes = $request->input('confirm_notes');
+
+            $settlement->status = 'received';
+            $settlement->confirmed_by = $user_id;
+            $settlement->confirmed_at = now();
+            $settlement->grn_reference = $grn_reference;
+            if (!empty($confirm_notes)) {
+                $settlement->confirmation_notes = $confirm_notes;
+                $settlement->notes = trim($settlement->notes . "\n[Received Confirmation: " . $confirm_notes . ']');
+            }
+            $settlement->save();
+
+            DB::commit();
+
+            return [
+                'success' => true,
+                'msg' => 'Product Replacement confirmed as received. Outstanding Receivable updated.'
+            ];
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            return [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+    }
+
+    public function claimsSettlementMarkApplied(Request $request, $id)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $user_id = auth()->id();
+
+        try {
+            $settlement = DealershipClaimSettlement::where('business_id', $business_id)->findOrFail($id);
+
+            if ($settlement->status == 'applied') {
+                return [
+                    'success' => false,
+                    'msg' => 'This settlement is already marked as applied.'
+                ];
+            }
+
+            if ($settlement->status == 'reversed') {
+                return [
+                    'success' => false,
+                    'msg' => 'Reversed settlements cannot be marked as applied.'
+                ];
+            }
+
+            $settlement->status = 'applied';
+            $settlement->applied_by = $user_id;
+            $settlement->applied_at = now();
+            $settlement->save();
+
+            return [
+                'success' => true,
+                'msg' => 'Settlement / Credit Note successfully marked as applied.'
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            return [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+    }
+
+    public function claimsSettlementReverse(Request $request, $id)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $user_id = auth()->id();
+
+        try {
+            $settlement = DealershipClaimSettlement::where('business_id', $business_id)->findOrFail($id);
+
+            if ($settlement->status == 'reversed') {
+                return [
+                    'success' => false,
+                    'msg' => 'This settlement is already reversed.'
+                ];
+            }
+
+            $reversal_reason = trim($request->input('reversal_reason', ''));
+            if (empty($reversal_reason)) {
+                return [
+                    'success' => false,
+                    'msg' => 'Reversal reason is required.'
+                ];
+            }
+
+            $settlement->status = 'reversed';
+            $settlement->reversed_by = $user_id;
+            $settlement->reversed_at = now();
+            $settlement->reversal_reason = $reversal_reason;
+            $settlement->save();
+
+            return [
+                'success' => true,
+                'msg' => 'Claim Settlement reversed successfully. Receivable balance restored.'
+            ];
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            return [
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ];
+        }
+    }
+
+    // ==========================================
+    // 5. DEALERSHIP REPORTS
+    // ==========================================
+
+    public function reportCompanyProfitability(Request $request)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $companies = DealershipCompany::where('business_id', $business_id)->get();
+
+        $parsed = $this->parseDateRange($request, date('Y-m-01'), date('Y-m-d'));
+        $start_date = $parsed['start_date'];
+        $end_date = $parsed['end_date'];
+        $date_range = $parsed['date_range'];
+
+        $report_data = [];
+
+        foreach ($companies as $comp) {
+            // Line-level Sales, Subsidies & Dealer Discounts for this company
+            $line_data = DB::table('transaction_sell_lines as tsl')
+                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where('p.company_id', $comp->id)
+                ->whereDate('t.transaction_date', '>=', $start_date)
+                ->whereDate('t.transaction_date', '<=', $end_date)
+                ->select([
+                    DB::raw('SUM((tsl.quantity - COALESCE(tsl.quantity_returned, 0)) * tsl.unit_price_inc_tax) as total_sales_val'),
+                    DB::raw('SUM(
+                        CASE 
+                            WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                            WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                            ELSE 0
+                        END
+                    ) as total_company_discount_subsidy'),
+                    DB::raw('SUM(
+                        CASE 
+                            WHEN t.discount_amount > 0 AND t.total_before_tax > 0 THEN 
+                                ROUND(
+                                    (CASE WHEN t.discount_type = "percentage" THEN (t.total_before_tax * t.discount_amount / 100) ELSE t.discount_amount END)
+                                    * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2
+                                )
+                            ELSE 0 
+                        END
+                    ) as total_dealer_discount_alloc')
+                ])
+                ->first();
+
+            $sells = floatval($line_data->total_sales_val ?? 0);
+            $company_discount = floatval($line_data->total_company_discount_subsidy ?? 0);
+            $dealer_discount = floatval($line_data->total_dealer_discount_alloc ?? 0);
+
+            // Purchases for this company
+            $purchases = Transaction::where('business_id', $business_id)
+                ->where('type', 'purchase')
+                ->where('status', 'received')
+                ->where('company_id', $comp->id)
+                ->whereDate('transaction_date', '>=', $start_date)
+                ->whereDate('transaction_date', '<=', $end_date)
+                ->sum('final_total');
+
+            // Authoritative Reimbursable Damage Claims for this company
+            $damages = floatval(DB::table('dealership_claims as dc')
+                ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+                ->where('dc.business_id', $business_id)
+                ->where('dc.claim_type', 'damage')
+                ->where('dc.company_id', $comp->id)
+                ->where(function($q) use ($start_date, $end_date) {
+                    $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+                })
+                ->sum('dc.total_claim_amount') ?? 0);
+
+            // Real Cost of Goods Sold (COGS) from sell lines & purchase lines / variation DP
+            $cogs = DB::table('transaction_sell_lines as tsl')
+                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                ->join('variations as v', 'tsl.variation_id', '=', 'v.id')
+                ->leftJoin('transaction_sell_lines_purchase_lines as tspl', 'tsl.id', '=', 'tspl.sell_line_id')
+                ->leftJoin('purchase_lines as pl', 'tspl.purchase_line_id', '=', 'pl.id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where('p.company_id', $comp->id)
+                ->whereDate('t.transaction_date', '>=', $start_date)
+                ->whereDate('t.transaction_date', '<=', $end_date)
+                ->select(DB::raw('SUM(IF(tspl.id IS NOT NULL, (tspl.quantity - COALESCE(tspl.qty_returned, 0)), (tsl.quantity - COALESCE(tsl.quantity_returned, 0))) * COALESCE(NULLIF(pl.purchase_price_inc_tax, 0), NULLIF(v.dp, 0), v.default_purchase_price, 0)) as total_cogs'))
+                ->value('total_cogs') ?? 0;
+
+            // Dealership Trading Profit & Company Recoveries:
+            // 1. Gross Profit = Core trading profit BEFORE company recoveries (Net Invoiced Sales - Delivered COGS)
+            // 2. Company Recoveries = Company Trade Discount + Damage Deduction
+            // 3. Net Realized Profit = Gross Profit + Company Recoveries
+            $company_recoveries = $company_discount + $damages;
+            $net_invoiced_sales = max(0, $sells - $dealer_discount - $company_discount - $damages);
+            $realized_revenue = max(0, $sells - $dealer_discount);
+            $gross_profit = $net_invoiced_sales - $cogs;
+            $net_realized_profit = $gross_profit + $company_recoveries;
+            $margin_pct = $net_invoiced_sales > 0 ? ($gross_profit / $net_invoiced_sales) * 100 : 0;
+
+            $report_data[] = [
+                'id' => $comp->id,
+                'company' => $comp->name,
+                'code' => $comp->code,
+                'total_sells' => $sells,
+                'company_subsidies' => $company_recoveries,
+                'dealer_discount' => $dealer_discount,
+                'total_purchases' => $purchases,
+                'total_damages' => $damages,
+                'estimated_cogs' => $cogs,
+                'realized_revenue' => $realized_revenue,
+                'gross_profit' => $gross_profit,
+                'net_realized_profit' => $net_realized_profit,
+                'margin_pct' => $margin_pct
+            ];
+        }
+
+        return view('dealership.reports.company_profitability', compact('report_data', 'start_date', 'end_date', 'date_range'));
+    }
+
+    public function reportCompanyClaimsStatement(Request $request)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $company_id = $request->input('company_id');
+
+        $parsed = $this->parseDateRange($request, date('Y-m-01'), date('Y-m-d'));
+        $start_date = $parsed['start_date'];
+        $end_date = $parsed['end_date'];
+        $date_range = $parsed['date_range'];
+
+        $companies = DealershipCompany::forDropdown($business_id, true, true);
+        $selected_company = !empty($company_id) ? DealershipCompany::where('business_id', $business_id)->find($company_id) : null;
+
+        // 1. Item-wise Damaged Products Summary (from dealership_claims & dealership_claim_lines where claim_type = 'damage')
+        $damaged_items = DB::table('dealership_claim_lines as dcl')
+            ->join('dealership_claims as dc', 'dcl.claim_id', '=', 'dc.id')
+            ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+            ->join('products as p', 'dcl.product_id', '=', 'p.id')
+            ->join('variations as v', 'dcl.variation_id', '=', 'v.id')
+            ->leftJoin('dealership_companies as c', 'dc.company_id', '=', 'c.id')
+            ->leftJoin('units as u', 'p.unit_id', '=', 'u.id')
+            ->where('dc.business_id', $business_id)
+            ->where('dc.claim_type', 'damage')
+            ->where(function($q) use ($start_date, $end_date) {
+                $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+            })
+            ->when(!empty($company_id), function($q) use ($company_id) {
+                $q->where('dc.company_id', $company_id);
+            })
+            ->select([
+                'p.id as product_id',
+                'p.name as product_name',
+                'p.sku',
+                'c.name as company_name',
+                'u.short_name as unit_name',
+                DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, dcl.unit_price, 0) as unit_dp_cost'),
+                DB::raw('SUM(dcl.quantity) as total_damage_qty'),
+                DB::raw('SUM(dcl.total_amount) as total_damage_amount')
+            ])
+            ->groupBy('p.id', 'p.name', 'p.sku', 'c.name', 'u.short_name', 'v.dp', 'v.default_purchase_price', 'dcl.unit_price')
+            ->orderBy('total_damage_amount', 'desc')
+            ->get();
+
+        // 2. Item-wise Company Discount Subsidies Breakdown
+        $item_discounts_query = DB::table('transaction_sell_lines as tsl')
+            ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+            ->join('products as p', 'tsl.product_id', '=', 'p.id')
+            ->join('variations as v', 'tsl.variation_id', '=', 'v.id')
+            ->leftJoin('dealership_companies as c', 'p.company_id', '=', 'c.id')
+            ->leftJoin('units as u', 'p.unit_id', '=', 'u.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('t.company_discount_amount', '>', 0)
+            ->whereDate('t.transaction_date', '>=', $start_date)
+            ->whereDate('t.transaction_date', '<=', $end_date)
+            ->when(!empty($company_id), function($q) use ($company_id) {
+                $q->where('p.company_id', $company_id);
+            });
+
+        $discounted_items = $item_discounts_query->select([
+            'p.id as product_id',
+            'p.name as product_name',
+            'p.sku',
+            'c.name as company_name',
+            'u.short_name as unit_name',
+            DB::raw('SUM(tsl.quantity) as total_sold_qty'),
+            DB::raw('SUM(tsl.quantity * tsl.unit_price) as total_sales_val'),
+            DB::raw('SUM(
+                CASE 
+                    WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                    WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                    ELSE 0
+                END
+            ) as total_company_discount_subsidy')
+        ])
+        ->groupBy('p.id', 'p.name', 'p.sku', 'c.name', 'u.short_name')
+        ->orderBy('total_company_discount_subsidy', 'desc')
+        ->get();
+
+        // 3. Invoiced Claims & Subsidies Register (Filtered correctly per company if company_id is provided)
+        if (!empty($company_id)) {
+            // Proportional Item-level Company Discounts Subquery for this specific company
+            $item_co_disc_sub = DB::table('transaction_sell_lines as tsl')
+                ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where('p.company_id', $company_id)
+                ->select([
+                    'tsl.transaction_id',
+                    DB::raw('SUM(
+                        CASE 
+                            WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                            WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                            ELSE 0
+                        END
+                    ) as allocated_company_discount')
+                ])
+                ->groupBy('tsl.transaction_id');
+
+            // Authoritative Reimbursable Damage Claims Subquery for this specific company
+            $reimbursable_dmg_sub = DB::table('dealership_claims as dc')
+                ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+                ->where('dc.business_id', $business_id)
+                ->where('dc.claim_type', 'damage')
+                ->where('dc.company_id', $company_id)
+                ->where(function($q) use ($start_date, $end_date) {
+                    $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+                })
+                ->select([
+                    'dc.transaction_id',
+                    DB::raw('SUM(dc.total_claim_amount) as reimbursable_damage_amount')
+                ])
+                ->groupBy('dc.transaction_id');
+
+            $sales_discount_query = DB::table('transactions as t')
+                ->join('contacts as c', 't.contact_id', '=', 'c.id')
+                ->leftJoinSub($item_co_disc_sub, 'icd', function($join) {
+                    $join->on('t.id', '=', 'icd.transaction_id');
+                })
+                ->leftJoinSub($reimbursable_dmg_sub, 'rd', function($join) {
+                    $join->on('t.id', '=', 'rd.transaction_id');
+                })
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where(function($q) use ($company_id) {
+                    $q->where('icd.allocated_company_discount', '>', 0)
+                      ->orWhereNotNull('rd.reimbursable_damage_amount')
+                      ->orWhere(function($subQ) use ($company_id) {
+                          $subQ->where('t.company_id', $company_id)
+                               ->where('t.products_damage_amount', '>', 0);
+                      });
+                })
+                ->whereDate('t.transaction_date', '>=', $start_date)
+                ->whereDate('t.transaction_date', '<=', $end_date)
+                ->select([
+                    't.id',
+                    't.invoice_no',
+                    't.transaction_date',
+                    't.final_total',
+                    DB::raw('COALESCE(icd.allocated_company_discount, 0) as company_discount_amount'),
+                    't.products_damage_amount',
+                    'c.name as customer_name',
+                    DB::raw("'" . addslashes($selected_company->name) . "' as company_name"),
+                    DB::raw('COALESCE(rd.reimbursable_damage_amount, IF(t.company_id = ' . intval($company_id) . ', t.products_damage_amount, 0), 0) as reimbursable_damage_amount')
+                ])
+                ->orderBy('t.transaction_date', 'desc');
+        } else {
+            // All Companies Register
+            $item_co_disc_sub = DB::table('transaction_sell_lines as tsl')
+                ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->select([
+                    'tsl.transaction_id',
+                    DB::raw('SUM(
+                        CASE 
+                            WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                            WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
+                            ELSE 0
+                        END
+                    ) as allocated_company_discount')
+                ])
+                ->groupBy('tsl.transaction_id');
+
+            $reimbursable_dmg_sub = DB::table('dealership_claims as dc')
+                ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+                ->where('dc.business_id', $business_id)
+                ->where('dc.claim_type', 'damage')
+                ->where(function($q) use ($start_date, $end_date) {
+                    $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
+                })
+                ->select([
+                    'dc.transaction_id',
+                    DB::raw('SUM(dc.total_claim_amount) as reimbursable_damage_amount')
+                ])
+                ->groupBy('dc.transaction_id');
+
+            $sales_discount_query = DB::table('transactions as t')
+                ->join('contacts as c', 't.contact_id', '=', 'c.id')
+                ->leftJoin('dealership_companies as comp', 't.company_id', '=', 'comp.id')
+                ->leftJoinSub($item_co_disc_sub, 'icd', function($join) {
+                    $join->on('t.id', '=', 'icd.transaction_id');
+                })
+                ->leftJoinSub($reimbursable_dmg_sub, 'rd', function($join) {
+                    $join->on('t.id', '=', 'rd.transaction_id');
+                })
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where(function($q) {
+                    $q->where('t.company_discount_amount', '>', 0)
+                      ->orWhere('t.products_damage_amount', '>', 0)
+                      ->orWhere('icd.allocated_company_discount', '>', 0)
+                      ->orWhereNotNull('rd.reimbursable_damage_amount');
+                })
+                ->whereDate('t.transaction_date', '>=', $start_date)
+                ->whereDate('t.transaction_date', '<=', $end_date)
+                ->select([
+                    't.id',
+                    't.invoice_no',
+                    't.transaction_date',
+                    't.final_total',
+                    't.company_discount_amount',
+                    't.products_damage_amount',
+                    'c.name as customer_name',
+                    'comp.name as company_name',
+                    DB::raw('COALESCE(rd.reimbursable_damage_amount, t.products_damage_amount, 0) as reimbursable_damage_amount')
+                ])
+                ->orderBy('t.transaction_date', 'desc');
+        }
+
+        $company_discounts_log = $sales_discount_query->get();
+
+        $damage_transactions = $company_discounts_log->filter(function($item) {
+            return floatval($item->reimbursable_damage_amount) > 0;
+        })->values();
+
+        $claimed_transaction_ids = DB::table('dealership_claims')
+            ->where('business_id', $business_id)
+            ->where('claim_type', 'damage')
+            ->whereNotNull('transaction_id')
+            ->pluck('transaction_id')
+            ->toArray();
+
+        $unclaimed_damage_transactions = $damage_transactions->filter(function($item) use ($claimed_transaction_ids) {
+            return !in_array($item->id, $claimed_transaction_ids);
+        })->values();
+
+        $total_damage_val = floatval($damaged_items->sum('total_damage_amount'));
+        $total_damage_pcs = floatval($damaged_items->sum('total_damage_qty'));
+        $total_unclaimed_damage_val = floatval($unclaimed_damage_transactions->sum('reimbursable_damage_amount'));
+        $total_damage_display = $total_damage_val + $total_unclaimed_damage_val;
+
+        $total_company_discounts = empty($company_id)
+            ? floatval($company_discounts_log->sum('company_discount_amount'))
+            : floatval($discounted_items->sum('total_company_discount_subsidy'));
+
+        $total_claimable_amount = $total_damage_display + $total_company_discounts;
+
+        // 4. Principal Settlements & Receivables Ledger
+        $settlements_query = DealershipClaimSettlement::where('business_id', $business_id)
+            ->when(!empty($company_id), function($q) use ($company_id) {
+                $q->where('company_id', $company_id);
+            })
+            ->where(function($q) use ($start_date, $end_date) {
+                $q->whereBetween('settlement_date', [$start_date, $end_date]);
+            })
+            ->with(['company', 'creator', 'account', 'reverser', 'appliedBy', 'confirmedBy', 'items.product', 'items.variation'])
+            ->orderBy('settlement_date', 'desc');
+
+        $settlement_history = $settlements_query->get();
+        $total_confirmed_settled = floatval($settlement_history->whereIn('status', ['received', 'applied'])->sum('amount'));
+        $total_pending_settled = floatval($settlement_history->where('status', 'pending_inventory_confirmation')->sum('amount'));
+        $total_reversed_settled = floatval($settlement_history->where('status', 'reversed')->sum('amount'));
+
+        $total_settled_amount = $total_confirmed_settled;
+        $outstanding_receivable = max(0, $total_claimable_amount - $total_confirmed_settled);
+        $settlement_progress_pct = $total_claimable_amount > 0 ? min(100, round(($total_confirmed_settled / $total_claimable_amount) * 100, 2)) : 0;
+
+        return view('dealership.reports.company_claims_statement', compact(
+            'companies',
+            'selected_company',
+            'company_id',
+            'start_date',
+            'end_date',
+            'date_range',
+            'damaged_items',
+            'damage_transactions',
+            'unclaimed_damage_transactions',
+            'total_unclaimed_damage_val',
+            'discounted_items',
+            'company_discounts_log',
+            'total_damage_val',
+            'total_damage_pcs',
+            'total_damage_display',
+            'total_company_discounts',
+            'total_claimable_amount',
+            'settlement_history',
+            'total_settled_amount',
+            'total_confirmed_settled',
+            'total_pending_settled',
+            'total_reversed_settled',
+            'outstanding_receivable',
+            'settlement_progress_pct'
+        ));
+    }
+
+    public function reportDsrPerformance(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $dsrs = User::where('business_id', $business_id)
+            ->where(function($q) {
+                $q->where('is_dsr', 1)->orWhere('is_cmmsn_agnt', 1);
+            })->get();
+
+        $start_date = $request->input('start_date', date('Y-m-01'));
+        $end_date = $request->input('end_date', date('Y-m-d'));
+
+        $report_data = [];
+
+        foreach ($dsrs as $dsr) {
+            $sales_txns = Transaction::where('business_id', $business_id)
+                ->where('type', 'sell')
+                ->where('status', 'final')
+                ->where(function($q) use ($dsr) {
+                    $q->where('commission_agent', $dsr->id)
+                      ->orWhere('dsr_user_id', $dsr->id);
+                })
+                ->whereDate('transaction_date', '>=', $start_date)
+                ->whereDate('transaction_date', '<=', $end_date)
+                ->with(['payment_lines'])
+                ->get();
+
+            $total_sales = $sales_txns->sum('final_total');
+            $total_subsidies = $sales_txns->sum('company_discount_amount') + $sales_txns->sum('products_damage_amount');
+            $customer_payable_sales = max(0, $total_sales - $total_subsidies);
+            $total_collected = 0;
+            foreach ($sales_txns as $t) {
+                $total_collected += $t->payment_lines->sum('amount');
+            }
+            $due = max(0, $customer_payable_sales - $total_collected);
+            $commission = ($total_sales * ($dsr->cmmsn_percent ?? 0)) / 100;
+            $target = $dsr->dsr_target ?? 0;
+            $achievement_pct = $target > 0 ? ($total_sales / $target) * 100 : 100;
+
+            $report_data[] = [
+                'name' => trim($dsr->surname . ' ' . $dsr->first_name . ' ' . $dsr->last_name),
+                'routes' => $dsr->assigned_routes ?? 'All',
+                'target' => $target,
+                'sales' => $total_sales,
+                'collected' => $total_collected,
+                'due' => $due,
+                'commission_percent' => $dsr->cmmsn_percent ?? 0,
+                'commission_earned' => $commission,
+                'achievement_pct' => $achievement_pct
+            ];
+        }
+
+        return view('dealership.reports.dsr_performance', compact('report_data', 'start_date', 'end_date'));
+    }
+
+    public function reportCompanyStock(Request $request)
+    {
+        $business_id = request()->session()->get('user.business_id');
+        $company_id = $request->input('company_id');
+        $companies = DealershipCompany::forDropdown($business_id, true, true);
+
+        $query = Product::where('products.business_id', $business_id)
+            ->join('variations as v', 'products.id', '=', 'v.product_id')
+            ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
+            ->leftJoin('dealership_companies as c', 'products.company_id', '=', 'c.id')
+            ->leftJoin('units as u', 'products.unit_id', '=', 'u.id')
+            ->select([
+                'products.name as product_name',
+                'products.sku',
+                'c.name as company_name',
+                'u.short_name as unit_name',
+                DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) as dp'),
+                DB::raw('COALESCE(NULLIF(v.tp, 0), v.default_sell_price, 0) as tp'),
+                DB::raw('COALESCE(NULLIF(v.mrp, 0), v.sell_price_inc_tax, v.default_sell_price, 0) as mrp'),
+                DB::raw('COALESCE(SUM(vld.qty_available), 0) as current_stock')
+            ])
+            ->groupBy('products.id', 'products.name', 'products.sku', 'c.name', 'u.short_name', 'v.dp', 'v.tp', 'v.mrp', 'v.default_purchase_price', 'v.default_sell_price', 'v.sell_price_inc_tax');
+
+        if (!empty($company_id)) {
+            $query->where('products.company_id', $company_id);
+        }
+
+        $stock_items = $query->get();
+
+        $total_dp_valuation = 0;
+        $total_tp_valuation = 0;
+        foreach ($stock_items as $item) {
+            $total_dp_valuation += ($item->current_stock * $item->dp);
+            $total_tp_valuation += ($item->current_stock * $item->tp);
+        }
+
+        return view('dealership.reports.company_stock', compact('companies', 'stock_items', 'company_id', 'total_dp_valuation', 'total_tp_valuation'));
+    }
+
+    public function reportCompanyDueAging(Request $request)
+    {
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $company_id = $request->input('company_id');
+        $companies = DealershipCompany::forDropdown($business_id, true, true);
+
+        $query = Transaction::where('transactions.business_id', $business_id)
+            ->where('transactions.type', 'sell')
+            ->where('transactions.status', 'final')
+            ->where('transactions.payment_status', '!=', 'paid')
+            ->join('contacts as c', 'transactions.contact_id', '=', 'c.id')
+            ->leftJoin('dealership_companies as comp', 'transactions.company_id', '=', 'comp.id')
+            ->select([
+                'transactions.id',
+                'transactions.invoice_no',
+                'transactions.transaction_date',
+                'transactions.final_total',
+                'transactions.total_before_tax',
+                'transactions.company_discount_amount',
+                'transactions.products_damage_amount',
+                'c.name as customer_name',
+                'c.mobile',
+                'comp.name as company_name',
+                DB::raw('DATEDIFF(NOW(), transactions.transaction_date) as days_overdue')
+            ])
+            ->with(['payment_lines']);
+
+        if (!empty($company_id)) {
+            $matching_tx_ids = DB::table('transaction_sell_lines as tsl')
+                ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                ->where('p.company_id', $company_id)
+                ->pluck('tsl.transaction_id')
+                ->unique()
+                ->toArray();
+
+            $query->whereIn('transactions.id', $matching_tx_ids);
+        }
+
+        $due_txns = $query->get();
+
+        $aging_buckets = [
+            '0_15' => 0,
+            '16_30' => 0,
+            '31_60' => 0,
+            '60_plus' => 0,
+            'total' => 0
+        ];
+
+        $items = [];
+        foreach ($due_txns as $t) {
+            $total_paid = floatval($t->payment_lines->sum('amount'));
+
+            if (!empty($company_id)) {
+                // Line sales & discount specifically for this filtered company
+                $line_stats = DB::table('transaction_sell_lines as tsl')
+                    ->join('transactions as tr', 'tsl.transaction_id', '=', 'tr.id')
+                    ->join('products as p', 'tsl.product_id', '=', 'p.id')
+                    ->where('tsl.transaction_id', $t->id)
+                    ->where('p.company_id', $company_id)
+                    ->select([
+                        DB::raw('SUM((tsl.quantity - COALESCE(tsl.quantity_returned, 0)) * tsl.unit_price_inc_tax) as co_sales'),
+                        DB::raw('SUM(
+                            CASE 
+                                WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
+                                WHEN tr.total_before_tax > 0 THEN ROUND(tr.company_discount_amount * (tsl.quantity * tsl.unit_price) / tr.total_before_tax, 2)
+                                ELSE 0
+                            END
+                        ) as co_disc')
+                    ])->first();
+
+                $co_sales = floatval($line_stats->co_sales ?? 0);
+                $co_disc = floatval($line_stats->co_disc ?? 0);
+                $co_payable = max(0, $co_sales - $co_disc);
+
+                $tot_subsidies = floatval($t->company_discount_amount) + floatval($t->products_damage_amount);
+                $tot_payable = max(0, $t->final_total - $tot_subsidies);
+
+                $co_paid = ($tot_payable > 0) ? ($total_paid * ($co_payable / $tot_payable)) : $total_paid;
+                $due = max(0, $co_payable - $co_paid);
+                $item_total = $co_sales;
+                $item_company_name = DealershipCompany::where('id', $company_id)->value('name') ?? 'Principal';
+            } else {
+                $subsidies = floatval($t->company_discount_amount) + floatval($t->products_damage_amount);
+                $customer_payable = max(0, $t->final_total - $subsidies);
+                $due = max(0, $customer_payable - $total_paid);
+                $item_total = $t->final_total;
+                $item_company_name = $t->company_name ?? 'General / Multi-Brand';
+            }
+
+            if ($due > 0.01) {
+                $days = $t->days_overdue;
+                if ($days <= 15) {
+                    $aging_buckets['0_15'] += $due;
+                } elseif ($days <= 30) {
+                    $aging_buckets['16_30'] += $due;
+                } elseif ($days <= 60) {
+                    $aging_buckets['31_60'] += $due;
+                } else {
+                    $aging_buckets['60_plus'] += $due;
+                }
+                $aging_buckets['total'] += $due;
+
+                $items[] = [
+                    'invoice_no' => $t->invoice_no,
+                    'customer' => $t->customer_name,
+                    'mobile' => $t->mobile,
+                    'company' => $item_company_name,
+                    'date' => $t->transaction_date,
+                    'days' => $days,
+                    'total' => $item_total,
+                    'due' => $due
+                ];
+            }
+        }
+
+        return view('dealership.reports.company_due_aging', compact('companies', 'items', 'aging_buckets', 'company_id'));
+    }
+}
