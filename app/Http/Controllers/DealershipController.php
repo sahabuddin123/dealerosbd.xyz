@@ -553,13 +553,9 @@ class DealershipController extends Controller
                 ->select([
                     DB::raw('COALESCE(t.dsr_user_id, t.commission_agent) as dsr_id'),
                     DB::raw('SUM(t.final_total) as total_sales'),
-                    DB::raw('SUM(
-                        GREATEST(0, 
-                            t.final_total 
-                            - (COALESCE(t.company_discount_amount, 0) + COALESCE(t.products_damage_amount, 0))
-                            - COALESCE(tp.total_paid, 0)
-                        )
-                    ) as total_due')
+                    DB::raw('SUM(COALESCE(tp.total_paid, 0)) as total_paid'),
+                    DB::raw('SUM(GREATEST(0, t.final_total - COALESCE(tp.total_paid, 0))) as total_due'),
+                    DB::raw('SUM(GREATEST(0, COALESCE(tp.total_paid, 0) - t.final_total)) as total_advance')
                 ])
                 ->groupBy(DB::raw('COALESCE(t.dsr_user_id, t.commission_agent)'));
 
@@ -581,12 +577,19 @@ class DealershipController extends Controller
                     'users.assigned_routes',
                     'users.status',
                     DB::raw('COALESCE(tx.total_sales, 0) as total_sales'),
-                    DB::raw('COALESCE(tx.total_due, 0) as total_due')
+                    DB::raw('COALESCE(tx.total_due, 0) as total_due'),
+                    DB::raw('COALESCE(tx.total_advance, 0) as total_advance')
                 ]);
 
             return Datatables::of($users)
                 ->addColumn('full_name', function ($row) {
                     return trim($row->surname . ' ' . $row->first_name . ' ' . $row->last_name);
+                })
+                ->filterColumn('full_name', function ($query, $keyword) {
+                    $query->whereRaw(
+                        "CONCAT_WS(' ', COALESCE(users.surname, ''), COALESCE(users.first_name, ''), COALESCE(users.last_name, '')) LIKE ?",
+                        ["%{$keyword}%"]
+                    );
                 })
                 ->editColumn('cmmsn_percent', function ($row) {
                     return number_format($row->cmmsn_percent ?? 0, 2) . '%';
@@ -599,8 +602,13 @@ class DealershipController extends Controller
                 })
                 ->editColumn('total_due', function ($row) {
                     $due = floatval($row->total_due ?? 0);
+                    $adv = floatval($row->total_advance ?? 0);
                     $color = $due > 0 ? 'text-danger font-bold' : 'text-muted';
-                    return '<span class="display_currency ' . $color . '" data-currency_symbol="true">' . $due . '</span>';
+                    $html = '<span class="display_currency ' . $color . '" data-currency_symbol="true">' . $due . '</span>';
+                    if ($adv > 0.009) {
+                        $html .= '<br><small class="label bg-teal" style="font-size:10px;">Adv: <span class="display_currency" data-currency_symbol="true">' . $adv . '</span></small>';
+                    }
+                    return $html;
                 })
                 ->editColumn('status', function ($row) {
                     return $row->status == 'active' ? '<span class="label bg-green">Active</span>' : '<span class="label bg-red">Inactive</span>';
@@ -1096,7 +1104,10 @@ class DealershipController extends Controller
         $total_damage_amount = 0;
 
         foreach ($transactions as $t) {
-            $total_dealer_discount += floatval($t->discount_amount ?? 0);
+            $t_disc = ($t->discount_type === 'percentage')
+                ? (floatval($t->total_before_tax ?? 0) * floatval($t->discount_amount ?? 0) / 100.0)
+                : floatval($t->discount_amount ?? 0);
+            $total_dealer_discount += ($t_disc + floatval($t->dealer_discount_amount ?? 0));
             $total_company_discount += floatval($t->company_discount_amount ?? 0);
             $total_damage_amount += floatval($t->products_damage_amount ?? 0);
 
@@ -1111,11 +1122,11 @@ class DealershipController extends Controller
             }
         }
 
-        $gross_delivery_sales = $total_sales + $total_dealer_discount + $total_company_discount + $total_damage_amount;
         $total_due = max(0, $total_sales - $total_collected);
+        $total_advance = max(0, $total_collected - $total_sales);
 
         // 1. Truck / Van Item-wise Load Sheet
-        $items_load_sheet = [];
+        $items_load_sheet = collect();
         if (!empty($tx_ids)) {
             $items_query = TransactionSellLine::join('products as p', 'transaction_sell_lines.product_id', '=', 'p.id')
                 ->leftJoin('dealership_companies as c', 'p.company_id', '=', 'c.id')
@@ -1142,6 +1153,12 @@ class DealershipController extends Controller
                 ->get();
         }
 
+        // Reconcile Gross Delivery Sales with authoritative item-level delivered value
+        $items_load_total = floatval($items_load_sheet->sum('total_value'));
+        $gross_delivery_sales = $items_load_total > 0
+            ? $items_load_total
+            : ($total_sales + $total_dealer_discount + $total_company_discount + $total_damage_amount);
+
         // 2. Retailer Summary
         $retailer_summary = [];
         foreach ($transactions as $t) {
@@ -1156,14 +1173,18 @@ class DealershipController extends Controller
                         'total_sales' => 0,
                         'total_paid' => 0,
                         'total_due' => 0,
+                        'total_advance' => 0,
                     ];
                 }
                 $paid = $t->payment_lines->sum('amount');
                 $retailer_summary[$cid]['invoices_count']++;
                 $retailer_summary[$cid]['total_sales'] += $t->final_total;
                 $retailer_summary[$cid]['total_paid'] += $paid;
-                $retailer_summary[$cid]['total_due'] += ($t->final_total - $paid);
             }
+        }
+        foreach ($retailer_summary as $cid => $rs) {
+            $retailer_summary[$cid]['total_due'] = max(0, $rs['total_sales'] - $rs['total_paid']);
+            $retailer_summary[$cid]['total_advance'] = max(0, $rs['total_paid'] - $rs['total_sales']);
         }
 
         // 3. Company Summary
@@ -1176,14 +1197,18 @@ class DealershipController extends Controller
                     'invoices_count' => 0,
                     'total_sales' => 0,
                     'total_collected' => 0,
-                    'total_due' => 0
+                    'total_due' => 0,
+                    'total_advance' => 0
                 ];
             }
             $paid = $t->payment_lines->sum('amount');
             $company_summary[$comp_name]['invoices_count']++;
             $company_summary[$comp_name]['total_sales'] += $t->final_total;
             $company_summary[$comp_name]['total_collected'] += $paid;
-            $company_summary[$comp_name]['total_due'] += ($t->final_total - $paid);
+        }
+        foreach ($company_summary as $cname => $cs) {
+            $company_summary[$cname]['total_due'] = max(0, $cs['total_sales'] - $cs['total_collected']);
+            $company_summary[$cname]['total_advance'] = max(0, $cs['total_collected'] - $cs['total_sales']);
         }
 
         return view('dealership.dsrs.daily_sheet', compact(
@@ -1197,6 +1222,7 @@ class DealershipController extends Controller
             'end_date',
             'date_range',
             'gross_delivery_sales',
+            'items_load_total',
             'total_dealer_discount',
             'total_company_discount',
             'total_damage_amount',
@@ -1205,6 +1231,7 @@ class DealershipController extends Controller
             'bank_mfs_collected',
             'total_collected',
             'total_due',
+            'total_advance',
             'items_load_sheet',
             'retailer_summary',
             'company_summary'
@@ -1221,8 +1248,29 @@ class DealershipController extends Controller
 
         $company_id = $request->input('company_id');
         $search = $request->input('search');
+        $only_anomalies = (bool) $request->input('only_anomalies', false);
 
         $companies = DealershipCompany::forDropdown($business_id, true, true);
+
+        // Detect price anomalies (DP > TP or TP > MRP) and duplicate SKUs across this business
+        $anomaly_count = DB::table('variations as v')
+            ->join('products as p', 'p.id', '=', 'v.product_id')
+            ->where('p.business_id', $business_id)
+            ->where(function ($q) {
+                $q->whereRaw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) > COALESCE(NULLIF(v.tp, 0), v.sell_price_inc_tax, v.default_sell_price, 0)')
+                  ->orWhereRaw('(COALESCE(v.mrp, 0) > 0 AND COALESCE(NULLIF(v.tp, 0), v.sell_price_inc_tax, v.default_sell_price, 0) > v.mrp)');
+            })
+            ->count();
+
+        $duplicate_skus = DB::table('products')
+            ->where('business_id', $business_id)
+            ->whereNotNull('sku')
+            ->where('sku', '!=', '')
+            ->select('sku')
+            ->groupBy('sku')
+            ->havingRaw('COUNT(*) > 1')
+            ->pluck('sku')
+            ->toArray();
 
         $query = Product::where('products.business_id', $business_id)
             ->join('variations as v', 'products.id', '=', 'v.product_id')
@@ -1257,9 +1305,16 @@ class DealershipController extends Controller
             });
         }
 
+        if ($only_anomalies) {
+            $query->where(function ($q) {
+                $q->whereRaw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) > COALESCE(NULLIF(v.tp, 0), v.sell_price_inc_tax, v.default_sell_price, 0)')
+                  ->orWhereRaw('(COALESCE(v.mrp, 0) > 0 AND COALESCE(NULLIF(v.tp, 0), v.sell_price_inc_tax, v.default_sell_price, 0) > v.mrp)');
+            });
+        }
+
         $products = $query->paginate(50);
 
-        return view('dealership.pricing.index', compact('companies', 'products', 'company_id', 'search'));
+        return view('dealership.pricing.index', compact('companies', 'products', 'company_id', 'search', 'only_anomalies', 'anomaly_count', 'duplicate_skus'));
     }
 
     public function priceManagerUpdate(Request $request)
@@ -1268,6 +1323,28 @@ class DealershipController extends Controller
 
         try {
             $prices = $request->input('prices', []);
+            $anomaly_errors = [];
+
+            // Validate DP <= TP and TP <= MRP (when MRP > 0) before saving
+            foreach ($prices as $variation_id => $price_data) {
+                $mrp = isset($price_data['mrp']) && $price_data['mrp'] !== '' ? (float) $price_data['mrp'] : 0.0;
+                $dp = isset($price_data['dp']) && $price_data['dp'] !== '' ? (float) $price_data['dp'] : 0.0;
+                $tp = isset($price_data['tp']) && $price_data['tp'] !== '' ? (float) $price_data['tp'] : 0.0;
+                if ($dp < 0 || $tp < 0 || $mrp < 0) {
+                    $anomaly_errors[] = "Variation #{$variation_id}: Negative price is not allowed.";
+                } elseif ($dp > 0 && $tp > 0 && $dp > $tp) {
+                    $anomaly_errors[] = "Variation #{$variation_id}: DP ({$dp}) cannot exceed TP ({$tp}).";
+                } elseif ($mrp > 0 && $tp > 0 && $tp > $mrp) {
+                    $anomaly_errors[] = "Variation #{$variation_id}: TP ({$tp}) cannot exceed MRP ({$mrp}).";
+                }
+            }
+            if (!empty($anomaly_errors)) {
+                $sample = implode(' | ', array_slice($anomaly_errors, 0, 4));
+                return redirect()->back()->with('status', [
+                    'success' => false,
+                    'msg' => 'Price anomaly blocked (' . count($anomaly_errors) . ' item(s)): ' . $sample,
+                ]);
+            }
 
             DB::beginTransaction();
             foreach ($prices as $variation_id => $price_data) {
@@ -1276,21 +1353,19 @@ class DealershipController extends Controller
                 })->find($variation_id);
 
                 if ($variation) {
-                    $mrp = !empty($price_data['mrp']) ? $price_data['mrp'] : 0;
-                    $dp = !empty($price_data['dp']) ? $price_data['dp'] : 0;
-                    $tp = !empty($price_data['tp']) ? $price_data['tp'] : 0;
+                    $mrp = !empty($price_data['mrp']) ? (float) $price_data['mrp'] : 0;
+                    $dp = !empty($price_data['dp']) ? (float) $price_data['dp'] : 0;
+                    $tp = !empty($price_data['tp']) ? (float) $price_data['tp'] : 0;
 
                     $variation->mrp = $mrp;
                     $variation->dp = $dp;
                     $variation->tp = $tp;
 
-                    // If default_purchase_price is 0, sync with DP
-                    if ($dp > 0 && ($variation->default_purchase_price == 0 || empty($variation->default_purchase_price))) {
+                    if ($dp > 0) {
                         $variation->default_purchase_price = $dp;
                         $variation->dpp_inc_tax = $dp;
                     }
 
-                    // If sell_price_inc_tax is empty or 0, default to TP or MRP
                     if ($tp > 0) {
                         $variation->default_sell_price = $tp;
                         $variation->sell_price_inc_tax = $tp;
@@ -1327,24 +1402,30 @@ class DealershipController extends Controller
 
         if ($request->ajax()) {
             $claims = DealershipClaim::where('dealership_claims.business_id', $business_id)
-                ->join('dealership_companies as c', 'dealership_claims.company_id', '=', 'c.id')
+                ->leftJoin('dealership_companies as c', 'dealership_claims.company_id', '=', 'c.id')
                 ->leftJoin('users as u', 'dealership_claims.dsr_user_id', '=', 'u.id')
                 ->leftJoin('contacts as con', 'dealership_claims.contact_id', '=', 'con.id')
                 ->select([
                     'dealership_claims.id',
                     'dealership_claims.claim_no',
-                    'c.name as company_name',
+                    DB::raw("COALESCE(c.name, '—') as company_name"),
                     'dealership_claims.claim_type',
                     'dealership_claims.total_claim_amount',
                     'dealership_claims.settled_amount',
                     'dealership_claims.status',
                     'dealership_claims.claim_date',
                     'dealership_claims.created_at',
-                    DB::raw("CONCAT(COALESCE(u.surname, ''),' ',COALESCE(u.first_name, ''),' ',COALESCE(u.last_name,'')) as dsr_name"),
+                    DB::raw("TRIM(CONCAT_WS(' ', COALESCE(u.surname, ''), COALESCE(u.first_name, ''), COALESCE(u.last_name, ''))) as dsr_name"),
                     'con.name as customer_name'
                 ]);
 
             return Datatables::of($claims)
+                ->filterColumn('dsr_name', function ($query, $keyword) {
+                    $query->whereRaw(
+                        "CONCAT_WS(' ', COALESCE(u.surname, ''), COALESCE(u.first_name, ''), COALESCE(u.last_name, '')) LIKE ?",
+                        ["%{$keyword}%"]
+                    );
+                })
                 ->editColumn('status', function ($row) {
                     $badges = [
                         'pending' => 'bg-yellow',
@@ -1359,7 +1440,10 @@ class DealershipController extends Controller
                     $html = '<div class="btn-group">';
                     $html .= '<a href="' . action([DealershipController::class, 'claimsShow'], [$row->id]) . '" class="btn btn-xs btn-info"><i class="fa fa-eye"></i> View</a> ';
                     if ($row->status != 'settled') {
-                        $html .= '<button type="button" data-id="' . $row->id . '" data-status="settled" class="btn btn-xs btn-success update_claim_status"><i class="fa fa-check"></i> Settle</button>';
+                        $html .= '<button type="button" data-id="' . $row->id . '" data-status="settled" class="btn btn-xs btn-success update_claim_status"><i class="fa fa-check"></i> Settle</button> ';
+                    }
+                    if ($row->status === 'pending' && floatval($row->settled_amount ?? 0) <= 0) {
+                        $html .= '<button type="button" data-href="' . action([DealershipController::class, 'claimsDestroy'], [$row->id]) . '" class="btn btn-xs btn-danger delete_claim_btn"><i class="fa fa-trash"></i></button>';
                     }
                     $html .= '</div>';
                     return $html;
@@ -1369,6 +1453,45 @@ class DealershipController extends Controller
         }
 
         return view('dealership.claims.index');
+    }
+
+    public function claimsDestroy($id)
+    {
+        if (! auth()->user()->can('sell.delete') && ! auth()->user()->can('purchase.delete') && ! auth()->user()->can('superadmin')) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        try {
+            $claim = DealershipClaim::where('business_id', $business_id)->findOrFail($id);
+            if ($claim->status === 'settled' || floatval($claim->settled_amount ?? 0) > 0) {
+                return response()->json([
+                    'success' => false,
+                    'msg' => 'Settled claims cannot be deleted. Reverse the settlement first.',
+                ]);
+            }
+
+            DB::beginTransaction();
+            DealershipClaimLine::where('claim_id', $claim->id)->delete();
+            $claim->forceDelete();
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'msg' => 'Claim deleted successfully.',
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('claimsDestroy error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'msg' => __('messages.something_went_wrong'),
+            ], 500);
+        }
     }
 
     public function claimsCreate()
@@ -1990,117 +2113,43 @@ class DealershipController extends Controller
 
     public function reportCompanyProfitability(Request $request)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
-        $companies = DealershipCompany::where('business_id', $business_id)->get();
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
 
         $parsed = $this->parseDateRange($request, date('Y-m-01'), date('Y-m-d'));
         $start_date = $parsed['start_date'];
         $end_date = $parsed['end_date'];
         $date_range = $parsed['date_range'];
 
+        // Use the single authoritative COGS & Profit breakdown shared with Dashboard and P&L
+        $breakdown = $this->transactionUtil->getCompanyProfitabilityBreakdown($business_id, $start_date, $end_date);
+
+        $purchases_by_comp = Transaction::where('business_id', $business_id)
+            ->where('type', 'purchase')
+            ->where('status', 'received')
+            ->whereNotNull('company_id')
+            ->whereDate('transaction_date', '>=', $start_date)
+            ->whereDate('transaction_date', '<=', $end_date)
+            ->select('company_id', DB::raw('SUM(final_total) as total_purchases'))
+            ->groupBy('company_id')
+            ->pluck('total_purchases', 'company_id');
+
+        $damages_by_comp = DB::table('dealership_claims as dc')
+            ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+            ->where('dc.business_id', $business_id)
+            ->where('dc.claim_type', 'damage')
+            ->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date])
+            ->select('dc.company_id', DB::raw('SUM(dc.total_claim_amount) as total_damages'))
+            ->groupBy('dc.company_id')
+            ->pluck('total_damages', 'company_id');
+
         $report_data = [];
-
-        foreach ($companies as $comp) {
-            // Line-level Sales, Subsidies & Dealer Discounts for this company
-            $line_data = DB::table('transaction_sell_lines as tsl')
-                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
-                ->join('products as p', 'tsl.product_id', '=', 'p.id')
-                ->where('t.business_id', $business_id)
-                ->where('t.type', 'sell')
-                ->where('t.status', 'final')
-                ->where('p.company_id', $comp->id)
-                ->whereDate('t.transaction_date', '>=', $start_date)
-                ->whereDate('t.transaction_date', '<=', $end_date)
-                ->select([
-                    DB::raw('SUM((tsl.quantity - COALESCE(tsl.quantity_returned, 0)) * tsl.unit_price_inc_tax) as total_sales_val'),
-                    DB::raw('SUM(
-                        CASE 
-                            WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
-                            WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
-                            ELSE 0
-                        END
-                    ) as total_company_discount_subsidy'),
-                    DB::raw('SUM(
-                        CASE 
-                            WHEN t.discount_amount > 0 AND t.total_before_tax > 0 THEN 
-                                ROUND(
-                                    (CASE WHEN t.discount_type = "percentage" THEN (t.total_before_tax * t.discount_amount / 100) ELSE t.discount_amount END)
-                                    * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2
-                                )
-                            ELSE 0 
-                        END
-                    ) as total_dealer_discount_alloc')
-                ])
-                ->first();
-
-            $sells = floatval($line_data->total_sales_val ?? 0);
-            $company_discount = floatval($line_data->total_company_discount_subsidy ?? 0);
-            $dealer_discount = floatval($line_data->total_dealer_discount_alloc ?? 0);
-
-            // Purchases for this company
-            $purchases = Transaction::where('business_id', $business_id)
-                ->where('type', 'purchase')
-                ->where('status', 'received')
-                ->where('company_id', $comp->id)
-                ->whereDate('transaction_date', '>=', $start_date)
-                ->whereDate('transaction_date', '<=', $end_date)
-                ->sum('final_total');
-
-            // Authoritative Reimbursable Damage Claims for this company
-            $damages = floatval(DB::table('dealership_claims as dc')
-                ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
-                ->where('dc.business_id', $business_id)
-                ->where('dc.claim_type', 'damage')
-                ->where('dc.company_id', $comp->id)
-                ->where(function($q) use ($start_date, $end_date) {
-                    $q->whereBetween(DB::raw('COALESCE(dc.claim_date, DATE(t.transaction_date))'), [$start_date, $end_date]);
-                })
-                ->sum('dc.total_claim_amount') ?? 0);
-
-            // Real Cost of Goods Sold (COGS) from sell lines & purchase lines / variation DP
-            $cogs = DB::table('transaction_sell_lines as tsl')
-                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
-                ->join('products as p', 'tsl.product_id', '=', 'p.id')
-                ->join('variations as v', 'tsl.variation_id', '=', 'v.id')
-                ->leftJoin('transaction_sell_lines_purchase_lines as tspl', 'tsl.id', '=', 'tspl.sell_line_id')
-                ->leftJoin('purchase_lines as pl', 'tspl.purchase_line_id', '=', 'pl.id')
-                ->where('t.business_id', $business_id)
-                ->where('t.type', 'sell')
-                ->where('t.status', 'final')
-                ->where('p.company_id', $comp->id)
-                ->whereDate('t.transaction_date', '>=', $start_date)
-                ->whereDate('t.transaction_date', '<=', $end_date)
-                ->select(DB::raw('SUM(LEAST(IF(tspl.id IS NOT NULL, (tspl.quantity - COALESCE(tspl.qty_returned, 0)), GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0))), GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0))) * COALESCE(NULLIF(pl.purchase_price_inc_tax, 0), NULLIF(v.dp, 0), v.default_purchase_price, 0)) as total_cogs'))
-                ->value('total_cogs') ?? 0;
-
-            // Dealership Trading Profit & Company Recoveries:
-            // 1. Trading Sales (Excl. Damage) = Gross Sales - Dealer Discount - Company Trade Discount
-            //    (Damage is Stock Capital added to Stock Value by Purchase Price — excluded from Profit)
-            // 2. Gross Profit = Trading Sales - Delivered COGS
-            // 3. Company Recoveries (Profit) = Company Trade Discount ONLY
-            // 4. Net Realized Profit = Gross Profit + Company Trade Discount Recovery
-            $company_recoveries = $company_discount;
-            $trading_sales = max(0, $sells - $dealer_discount - $company_discount);
-            $realized_revenue = max(0, $sells - $dealer_discount);
-            $gross_profit = $trading_sales - $cogs;
-            $net_realized_profit = $gross_profit + $company_recoveries;
-            $margin_pct = $trading_sales > 0 ? ($gross_profit / $trading_sales) * 100 : 0;
-
-            $report_data[] = [
-                'id' => $comp->id,
-                'company' => $comp->name,
-                'code' => $comp->code,
-                'total_sells' => $sells,
-                'company_subsidies' => $company_recoveries,
-                'dealer_discount' => $dealer_discount,
-                'total_purchases' => $purchases,
-                'total_damages' => $damages,
-                'estimated_cogs' => $cogs,
-                'realized_revenue' => $realized_revenue,
-                'gross_profit' => $gross_profit,
-                'net_realized_profit' => $net_realized_profit,
-                'margin_pct' => $margin_pct
-            ];
+        foreach ($breakdown as $cid => $row) {
+            $row['total_purchases'] = floatval($purchases_by_comp[$cid] ?? 0);
+            $row['total_damages'] = floatval($damages_by_comp[$cid] ?? 0);
+            $report_data[] = $row;
         }
 
         return view('dealership.reports.company_profitability', compact('report_data', 'start_date', 'end_date', 'date_range'));
@@ -2464,11 +2513,29 @@ class DealershipController extends Controller
     {
         $business_id = request()->session()->get('user.business_id');
         $company_id = $request->input('company_id');
+        $expiry_filter = $request->input('expiry_filter', '');
         $companies = DealershipCompany::forDropdown($business_id, true, true);
+
+        // Nearest active lot expiry date per variation from purchase_lines
+        $expiry_sub = DB::table('purchase_lines as pl')
+            ->join('transactions as pt', 'pt.id', '=', 'pl.transaction_id')
+            ->where('pt.business_id', $business_id)
+            ->whereIn('pt.type', ['purchase', 'opening_stock', 'purchase_transfer'])
+            ->where('pt.status', 'received')
+            ->whereNotNull('pl.exp_date')
+            ->whereRaw('(pl.quantity + COALESCE(pl.free_quantity, 0) - pl.quantity_sold - pl.quantity_adjusted - pl.quantity_returned - COALESCE(pl.mfg_quantity_used, 0)) > 0')
+            ->groupBy('pl.variation_id')
+            ->select([
+                'pl.variation_id',
+                DB::raw('MIN(pl.exp_date) as nearest_expiry'),
+                DB::raw('SUM(CASE WHEN pl.exp_date < CURDATE() THEN 1 ELSE 0 END) as expired_lots'),
+                DB::raw('SUM(CASE WHEN pl.exp_date >= CURDATE() AND pl.exp_date <= DATE_ADD(CURDATE(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) as expiring_30d_lots'),
+            ]);
 
         $query = Product::where('products.business_id', $business_id)
             ->join('variations as v', 'products.id', '=', 'v.product_id')
             ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
+            ->leftJoinSub($expiry_sub, 'exp_info', 'v.id', '=', 'exp_info.variation_id')
             ->leftJoin('dealership_companies as c', 'products.company_id', '=', 'c.id')
             ->leftJoin('units as u', 'products.unit_id', '=', 'u.id')
             ->select([
@@ -2479,12 +2546,23 @@ class DealershipController extends Controller
                 DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) as dp'),
                 DB::raw('COALESCE(NULLIF(v.tp, 0), v.default_sell_price, 0) as tp'),
                 DB::raw('COALESCE(NULLIF(v.mrp, 0), v.sell_price_inc_tax, v.default_sell_price, 0) as mrp'),
-                DB::raw('COALESCE(SUM(vld.qty_available), 0) as current_stock')
+                DB::raw('COALESCE(SUM(vld.qty_available), 0) as current_stock'),
+                DB::raw('MIN(exp_info.nearest_expiry) as nearest_expiry'),
+                DB::raw('COALESCE(MAX(exp_info.expired_lots), 0) as expired_lots'),
+                DB::raw('COALESCE(MAX(exp_info.expiring_30d_lots), 0) as expiring_30d_lots')
             ])
             ->groupBy('products.id', 'products.name', 'products.sku', 'c.name', 'u.short_name', 'v.dp', 'v.tp', 'v.mrp', 'v.default_purchase_price', 'v.default_sell_price', 'v.sell_price_inc_tax');
 
         if (!empty($company_id)) {
             $query->where('products.company_id', $company_id);
+        }
+
+        if ($expiry_filter === 'expired') {
+            $query->havingRaw('expired_lots > 0');
+        } elseif ($expiry_filter === 'expiring_30') {
+            $query->havingRaw('expiring_30d_lots > 0');
+        } elseif ($expiry_filter === 'has_expiry') {
+            $query->havingRaw('nearest_expiry IS NOT NULL');
         }
 
         $stock_items = $query->get();
@@ -2517,6 +2595,7 @@ class DealershipController extends Controller
             'companies',
             'stock_items',
             'company_id',
+            'expiry_filter',
             'base_dp_valuation',
             'damage_capital',
             'free_goods_amount_capital',

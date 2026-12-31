@@ -303,7 +303,13 @@ class SellController extends Controller
                 $sells->where('transactions.delivery_person', request()->input('delivery_person'));
             }
 
-            $sells->addSelect('transactions.discount_amount', 'transactions.company_discount_amount', 'transactions.products_damage_amount');
+            $sells->addSelect(
+                'transactions.discount_type',
+                'transactions.discount_amount',
+                'transactions.dealer_discount_amount',
+                'transactions.company_discount_amount',
+                'transactions.products_damage_amount'
+            );
 
             $sells->groupBy('transactions.id');
 
@@ -725,9 +731,60 @@ class SellController extends Controller
                         }
                     }, ]);
 
+            // Compute authoritative filtered GRAND TOTALS across ALL matching rows (before DataTables pagination)
+            $grand_totals = [
+                'total_sales' => 0.0,
+                'total_paid' => 0.0,
+                'total_due' => 0.0,
+                'dealer_discount' => 0.0,
+                'company_discount' => 0.0,
+                'damage_amount' => 0.0,
+                'records_count' => 0,
+            ];
+            try {
+                $grand_q = (clone $sells);
+                // Respect DataTables global search box if typed
+                $dt_search = trim((string) request()->input('search.value', ''));
+                if ($dt_search !== '') {
+                    $grand_q->where(function ($sq) use ($dt_search) {
+                        $sq->where('transactions.invoice_no', 'like', "%{$dt_search}%")
+                            ->orWhere('contacts.name', 'like', "%{$dt_search}%")
+                            ->orWhere('contacts.supplier_business_name', 'like', "%{$dt_search}%")
+                            ->orWhere('contacts.mobile', 'like', "%{$dt_search}%");
+                    });
+                }
+                $sub_sql = $grand_q->toSql();
+                $agg = DB::table(DB::raw("({$sub_sql}) as sell_grand_agg"))
+                    ->mergeBindings($grand_q->getQuery())
+                    ->selectRaw("
+                        COUNT(*) as records_count,
+                        COALESCE(SUM(final_total), 0) as total_sales,
+                        COALESCE(SUM(total_paid), 0) as total_paid,
+                        COALESCE(SUM(GREATEST(0, final_total - COALESCE(total_paid, 0))), 0) as total_due,
+                        COALESCE(SUM(IF(discount_type = 'percentage', (total_before_tax * COALESCE(discount_amount, 0) / 100), COALESCE(discount_amount, 0)) + COALESCE(dealer_discount_amount, 0)), 0) as dealer_discount,
+                        COALESCE(SUM(COALESCE(company_discount_amount, 0)), 0) as company_discount,
+                        COALESCE(SUM(COALESCE(products_damage_amount, 0)), 0) as damage_amount
+                    ")
+                    ->first();
+                if ($agg) {
+                    $grand_totals = [
+                        'total_sales' => round((float) $agg->total_sales, 2),
+                        'total_paid' => round((float) $agg->total_paid, 2),
+                        'total_due' => round((float) $agg->total_due, 2),
+                        'dealer_discount' => round((float) $agg->dealer_discount, 2),
+                        'company_discount' => round((float) $agg->company_discount, 2),
+                        'damage_amount' => round((float) $agg->damage_amount, 2),
+                        'records_count' => (int) $agg->records_count,
+                    ];
+                }
+            } catch (\Throwable $e) {
+                \Log::warning('SellController grand_totals fallback: ' . $e->getMessage());
+            }
+
             $rawColumns = ['final_total', 'action', 'total_paid', 'total_remaining', 'payment_status', 'invoice_no', 'discount_amount', 'dealer_discount_amount', 'dealer_discount', 'company_discount_amount', 'company_discount', 'products_damage_amount', 'damage_amount', 'tax_amount', 'total_before_tax', 'shipping_status', 'types_of_service_name', 'payment_methods', 'return_due', 'conatct_name', 'status', 'zatca_status'];
 
             return $datatable->rawColumns($rawColumns)
+                      ->with('grand_totals', $grand_totals)
                       ->make(true);
         }
 

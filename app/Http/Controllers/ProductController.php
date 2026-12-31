@@ -471,6 +471,15 @@ class ProductController extends Controller
 
             if (empty($product_details['sku'])) {
                 $product_details['sku'] = ' ';
+            } else {
+                $trimmed_sku = trim((string) $product_details['sku']);
+                $product_details['sku'] = $trimmed_sku;
+                if ($trimmed_sku !== '' && Product::where('business_id', $business_id)->where('sku', $trimmed_sku)->exists()) {
+                    return redirect()->back()->withInput()->with('status', [
+                        'success' => 0,
+                        'msg' => "Duplicate SKU '{$trimmed_sku}' already exists in this business. Please use a unique SKU.",
+                    ]);
+                }
             }
 
             if (! empty($product_details['alert_quantity'])) {
@@ -1537,6 +1546,15 @@ class ProductController extends Controller
             }
             if (empty($product_details['sku'])) {
                 $product_details['sku'] = ' ';
+            } else {
+                $trimmed_sku = trim((string) $product_details['sku']);
+                $product_details['sku'] = $trimmed_sku;
+                if ($trimmed_sku !== '' && Product::where('business_id', $business_id)->where('sku', $trimmed_sku)->exists()) {
+                    return [
+                        'success' => false,
+                        'msg' => "Duplicate SKU '{$trimmed_sku}' already exists in this business. Please use a unique SKU.",
+                    ];
+                }
             }
 
             if (! empty($product_details['alert_quantity'])) {

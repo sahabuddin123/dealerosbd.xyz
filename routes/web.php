@@ -531,6 +531,7 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
         Route::get('claims/create', [DealershipController::class, 'claimsCreate'])->name('claims.create');
         Route::post('claims', [DealershipController::class, 'claimsStore'])->name('claims.store');
         Route::get('claims/{id}', [DealershipController::class, 'claimsShow'])->name('claims.show');
+        Route::delete('claims/{id}', [DealershipController::class, 'claimsDestroy'])->name('claims.destroy');
         Route::post('claims/status/{id}', [DealershipController::class, 'claimsUpdateStatus'])->name('claims.update-status');
         Route::get('claims/settlements/create', [DealershipController::class, 'claimsSettlementCreate'])->name('claims.settlements.create');
         Route::post('claims/settlements', [DealershipController::class, 'claimsSettlementStore'])->name('claims.settlements.store');

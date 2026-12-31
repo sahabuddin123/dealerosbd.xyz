@@ -215,28 +215,46 @@ class StockAdjustmentController extends Controller
 
             if (! empty($products)) {
                 $product_data = [];
+                $computed_final_total = 0.0;
 
                 foreach ($products as $product) {
+                    $qty = (float) $this->productUtil->num_uf($product['quantity'] ?? 0);
+                    $unit_price = (float) $this->productUtil->num_uf($product['unit_price'] ?? 0);
+                    if ($qty <= 0) {
+                        continue;
+                    }
                     $adjustment_line = [
                         'product_id' => $product['product_id'],
                         'variation_id' => $product['variation_id'],
-                        'quantity' => $this->productUtil->num_uf($product['quantity']),
-                        'unit_price' => $this->productUtil->num_uf($product['unit_price']),
+                        'quantity' => $qty,
+                        'unit_price' => $unit_price,
                     ];
                     if (! empty($product['lot_no_line_id'])) {
                         //Add lot_no_line_id to stock adjustment line
                         $adjustment_line['lot_no_line_id'] = $product['lot_no_line_id'];
                     }
                     $product_data[] = $adjustment_line;
+                    $computed_final_total += ($qty * $unit_price);
 
                     //Decrease available quantity
                     $this->productUtil->decreaseProductQuantity(
                         $product['product_id'],
                         $product['variation_id'],
                         $input_data['location_id'],
-                        $this->productUtil->num_uf($product['quantity'])
+                        $qty
                     );
                 }
+
+                if (empty($product_data)) {
+                    DB::rollBack();
+                    return redirect()->back()->with('status', [
+                        'success' => 0,
+                        'msg' => 'Please enter a valid quantity (> 0) for at least one product.',
+                    ]);
+                }
+
+                // Authoritative server-side total (prevents stale/doubled client hidden final_total)
+                $input_data['final_total'] = round($computed_final_total, 4);
 
                 $stock_adjustment = Transaction::create($input_data);
                 $stock_adjustment->stock_adjustment_lines()->createMany($product_data);

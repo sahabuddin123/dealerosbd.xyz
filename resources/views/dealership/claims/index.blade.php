@@ -91,6 +91,41 @@
                             } else {
                                 toastr.error(result.msg);
                             }
+                        },
+                        error: function() {
+                            toastr.error("Failed to update claim status.");
+                        }
+                    });
+                }
+            });
+        });
+
+        $(document).on('click', 'button.delete_claim_btn', function(){
+            var href = $(this).data('href');
+            swal({
+                title: (typeof LANG !== 'undefined' && LANG.sure) ? LANG.sure : "Are you sure?",
+                text: "Delete this pending claim?",
+                icon: "warning",
+                buttons: true,
+                dangerMode: true,
+            }).then((willDelete) => {
+                if (willDelete) {
+                    $.ajax({
+                        method: "DELETE",
+                        url: href,
+                        data: { _token: "{{ csrf_token() }}" },
+                        dataType: "json",
+                        success: function(result){
+                            if(result.success === true){
+                                toastr.success(result.msg);
+                                claims_table.ajax.reload();
+                            } else {
+                                toastr.error(result.msg);
+                            }
+                        },
+                        error: function(xhr) {
+                            var msg = (xhr.responseJSON && xhr.responseJSON.msg) ? xhr.responseJSON.msg : "Failed to delete claim.";
+                            toastr.error(msg);
                         }
                     });
                 }

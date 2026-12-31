@@ -1,0 +1,905 @@
+/* ==========================================================================
+   Dealer OS POS — Glass Water UI Theme Layer
+   Step 1: Design Tokens + Shell (Sidebar / Topbar / Canvas / Print Safety)
+   Pure CSS layer — zero DOM, ID, JS hook, or form field name changes.
+   ========================================================================== */
+
+:root {
+    /* Canvas & Glass Surfaces */
+    --gw-bg-start: #e0f7ff;
+    --gw-bg-mid: #dbeafe;
+    --gw-bg-end: #ccfbf1;
+    --gw-bg-gradient: linear-gradient(135deg, #e0f7ff 0%, #dbeafe 52%, #ccfbf1 100%);
+    --gw-bg-glow:
+        radial-gradient(640px circle at 12% 10%, rgba(20, 184, 166, 0.14), transparent 55%),
+        radial-gradient(720px circle at 88% 14%, rgba(8, 145, 178, 0.13), transparent 58%);
+
+    --gw-glass-bg: rgba(255, 255, 255, 0.58);
+    --gw-glass-bg-strong: rgba(255, 255, 255, 0.78);
+    --gw-glass-bg-solid: rgba(255, 255, 255, 0.94);
+    --gw-glass-blur: blur(18px) saturate(160%);
+    --gw-glass-border: rgba(255, 255, 255, 0.78);
+    --gw-glass-border-subtle: rgba(8, 145, 178, 0.16);
+    --gw-glass-shadow: 0 12px 32px rgba(8, 145, 178, 0.16);
+    --gw-glass-shadow-sm: 0 6px 20px rgba(8, 145, 178, 0.11);
+
+    /* Sidebar Navy-Aqua Glass */
+    --gw-sidebar-bg: linear-gradient(180deg, rgba(8, 47, 73, 0.92) 0%, rgba(12, 74, 110, 0.86) 100%);
+    --gw-sidebar-bg-solid: #093755;
+    --gw-sidebar-border: rgba(255, 255, 255, 0.14);
+    --gw-sidebar-text: rgba(224, 242, 254, 0.90);
+    --gw-sidebar-text-muted: rgba(186, 230, 253, 0.76);
+    --gw-sidebar-icon: #67e8f9;
+    --gw-sidebar-hover: rgba(255, 255, 255, 0.11);
+
+    /* Brand Accent Scale (Aqua -> Teal) */
+    --gw-primary-from: #0891b2;
+    --gw-primary-to: #14b8a6;
+    --gw-primary-gradient: linear-gradient(135deg, #0891b2 0%, #14b8a6 100%);
+    --gw-primary-gradient-hover: linear-gradient(135deg, #0e7490 0%, #0d9488 100%);
+    --gw-primary-soft: rgba(8, 145, 178, 0.12);
+    --gw-primary-ring: rgba(8, 145, 178, 0.28);
+
+    /* Semantic Status Colors (Only for alerts / status) */
+    --gw-success: #0d9488;
+    --gw-success-soft: rgba(20, 184, 166, 0.15);
+    --gw-warning: #d97706;
+    --gw-warning-soft: rgba(245, 158, 11, 0.15);
+    --gw-danger: #dc2626;
+    --gw-danger-soft: rgba(239, 68, 68, 0.14);
+
+    /* High-Contrast Typography Colors */
+    --gw-text-heading: #083344;
+    --gw-text-body: #07304a;
+    --gw-text-muted: #155e75;
+
+    /* Typography Scale */
+    --gw-font-page-title: 20px;
+    --gw-font-card-title: 15px;
+    --gw-font-body: 14px;
+    --gw-font-table: 13px;
+    --gw-font-label: 11px;
+
+    /* Sizing, Radius & Spacing Scale */
+    --gw-control-h: 42px;
+    --gw-click-min: 40px;
+    --gw-row-h: 44px;
+
+    --gw-radius-card: 20px;
+    --gw-radius-control: 14px;
+    --gw-radius-pill: 999px;
+
+    --gw-space-1: 8px;
+    --gw-space-2: 12px;
+    --gw-space-3: 16px;
+    --gw-space-4: 20px;
+
+    /* Fixed Z-Index Scale */
+    --gw-z-base: 1;
+    --gw-z-sticky: 20;
+    --gw-z-topbar: 30;
+    --gw-z-sidebar: 40;
+    --gw-z-dropdown: 50;
+    --gw-z-modal: 1050;
+}
+
+/* ==========================================================================
+   1. Global Aqua Glass Water Canvas (Non-POS Shell Scope)
+   ========================================================================== */
+html:has(body:not(.pos-body)) {
+    background: var(--gw-bg-start) !important;
+}
+
+body:not(.pos-body) {
+    background-color: var(--gw-bg-start) !important;
+    background-image: var(--gw-bg-glow), var(--gw-bg-gradient) !important;
+    background-attachment: fixed;
+    color: var(--gw-text-body) !important;
+    font-size: var(--gw-font-body);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+
+body:not(.pos-body) .thetop {
+    background: transparent !important;
+}
+
+body:not(.pos-body) main,
+body:not(.pos-body) #scrollable-container,
+body:not(.pos-body) .content-wrapper {
+    background: transparent !important;
+}
+
+/* Typography & tabular numbers for currency/data consistency */
+body:not(.pos-body) h1,
+body:not(.pos-body) .content-header > h1 {
+    color: var(--gw-text-heading);
+    font-size: var(--gw-font-page-title);
+    font-weight: 700;
+    text-wrap: balance;
+}
+
+body:not(.pos-body) .display_currency,
+body:not(.pos-body) .tabular-nums {
+    font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   2. Sidebar — Deep Navy-Aqua Glass + Full Label Wrapping (Zero Clipping)
+   ========================================================================== */
+body:not(.pos-body) aside.side-bar {
+    background: var(--gw-sidebar-bg) !important;
+    backdrop-filter: var(--gw-glass-blur);
+    -webkit-backdrop-filter: var(--gw-glass-blur);
+    border-right: 1px solid var(--gw-sidebar-border) !important;
+    box-shadow: 8px 0 32px rgba(8, 47, 73, 0.18);
+    width: 268px !important;
+    min-width: 268px;
+    z-index: var(--gw-z-sidebar);
+}
+
+/* Sidebar Brand Header — aligns pixel-for-pixel with 60px Topbar */
+body:not(.pos-body) aside.side-bar > a {
+    background: linear-gradient(135deg, rgba(8, 47, 73, 0.96) 0%, rgba(14, 116, 144, 0.45) 100%) !important;
+    border-right: none !important;
+    border-bottom: 1px solid var(--gw-sidebar-border) !important;
+    min-height: 60px;
+    height: 60px !important;
+    padding: 0 var(--gw-space-3) !important;
+    text-decoration: none !important;
+}
+
+body:not(.pos-body) aside.side-bar > a .side-bar-heading {
+    color: #ffffff !important;
+    font-size: 17px !important;
+    font-weight: 700 !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+}
+
+body:not(.pos-body) aside.side-bar > a .side-bar-heading > span {
+    background-color: #2dd4bf !important;
+    box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.25);
+    width: 9px !important;
+    height: 9px !important;
+}
+
+/* Sidebar Menu Scroll Container */
+body:not(.pos-body) #side-bar {
+    background: transparent !important;
+    border-right: none !important;
+    padding: var(--gw-space-2) !important;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(103, 232, 249, 0.32) transparent;
+}
+
+body:not(.pos-body) #side-bar::-webkit-scrollbar {
+    width: 5px;
+}
+
+body:not(.pos-body) #side-bar::-webkit-scrollbar-thumb {
+    background: rgba(103, 232, 249, 0.32);
+    border-radius: var(--gw-radius-pill);
+}
+
+/* Top-Level Sidebar Links & Dropdown Toggles */
+body:not(.pos-body) #side-bar > a,
+body:not(.pos-body) #side-bar > div > a.drop_down {
+    min-height: var(--gw-click-min);
+    padding: 9px var(--gw-space-2) !important;
+    border-radius: var(--gw-radius-control) !important;
+    color: var(--gw-sidebar-text) !important;
+    font-size: 13.5px !important;
+    font-weight: 500 !important;
+    line-height: 1.35 !important;
+    gap: 10px !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-decoration: none !important;
+    transition: background-color 150ms ease-out, color 150ms ease-out !important;
+}
+
+body:not(.pos-body) #side-bar > a:hover,
+body:not(.pos-body) #side-bar > div > a.drop_down:hover,
+body:not(.pos-body) #side-bar > div > a.drop_down:focus {
+    background: var(--gw-sidebar-hover) !important;
+    color: #ffffff !important;
+}
+
+/* Sidebar Icons & Chevrons */
+body:not(.pos-body) #side-bar > a > i,
+body:not(.pos-body) #side-bar > a > svg:first-child,
+body:not(.pos-body) #side-bar > div > a.drop_down > i,
+body:not(.pos-body) #side-bar > div > a.drop_down > svg:first-child {
+    color: var(--gw-sidebar-icon) !important;
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    text-align: center;
+}
+
+body:not(.pos-body) #side-bar > div > a.drop_down > svg.svg {
+    color: var(--gw-sidebar-text-muted) !important;
+    flex-shrink: 0;
+}
+
+/* Active Top-Level Item -> Aqua-Teal Gradient Pill */
+body:not(.pos-body) #side-bar > a.tw-bg-gray-200,
+body:not(.pos-body) #side-bar > a.tw-bg-gray-200:hover,
+body:not(.pos-body) #side-bar > div.tw-bg-gray-200 > a.drop_down {
+    background: var(--gw-primary-gradient) !important;
+    color: #ffffff !important;
+    font-weight: 600 !important;
+    box-shadow: 0 6px 18px rgba(8, 145, 178, 0.36);
+}
+
+body:not(.pos-body) #side-bar > a.tw-bg-gray-200 > i,
+body:not(.pos-body) #side-bar > a.tw-bg-gray-200 > svg,
+body:not(.pos-body) #side-bar > div.tw-bg-gray-200 > a.drop_down > i,
+body:not(.pos-body) #side-bar > div.tw-bg-gray-200 > a.drop_down > svg {
+    color: #ffffff !important;
+}
+
+/* Active Parent Group Wrapper */
+body:not(.pos-body) #side-bar > div.tw-bg-gray-200 {
+    background: rgba(255, 255, 255, 0.06) !important;
+    border: 1px solid rgba(103, 232, 249, 0.14);
+    border-radius: 16px !important;
+    padding: 2px !important;
+}
+
+/* Submenu Container — Full Label Wrapping, ZERO Clipping (Fixes Issue 1.1) */
+body:not(.pos-body) #side-bar a,
+body:not(.pos-body) #side-bar a span,
+body:not(.pos-body) #side-bar .chiled a,
+body:not(.pos-body) #side-bar .chiled a span {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    word-break: break-word;
+    line-height: 1.35 !important;
+}
+
+body:not(.pos-body) #side-bar .chiled {
+    margin-top: 6px !important;
+    margin-bottom: 8px !important;
+    padding-left: 30px !important;
+    padding-right: 6px !important;
+}
+
+body:not(.pos-body) #side-bar .chiled > .tw-w-px {
+    background: rgba(103, 232, 249, 0.28) !important;
+    left: 16px !important;
+}
+
+body:not(.pos-body) #side-bar .chiled > .tw-space-y-3\.5 {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+body:not(.pos-body) #side-bar .chiled > .tw-space-y-3\.5 > * {
+    margin-top: 0 !important;
+}
+
+body:not(.pos-body) #side-bar .chiled a {
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 6px 10px !important;
+    border-radius: 10px !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    color: var(--gw-sidebar-text-muted) !important;
+    text-decoration: none !important;
+    transition: background-color 150ms ease-out, color 150ms ease-out !important;
+}
+
+body:not(.pos-body) #side-bar .chiled a:hover {
+    background: var(--gw-sidebar-hover) !important;
+    color: #ffffff !important;
+}
+
+body:not(.pos-body) #side-bar .chiled a.tw-text-primary-700,
+body:not(.pos-body) #side-bar .chiled a.tw-text-primary-700:hover {
+    background: rgba(20, 184, 166, 0.24) !important;
+    color: #5eead4 !important;
+    font-weight: 600 !important;
+}
+
+/* ==========================================================================
+   3. Topbar — Frosted Glass Water Header + Unified 40px Glass Controls
+   ========================================================================== */
+body:not(.pos-body) main > div.no-print:first-child {
+    background: rgba(255, 255, 255, 0.66) !important;
+    background-image: none !important;
+    backdrop-filter: var(--gw-glass-blur);
+    -webkit-backdrop-filter: var(--gw-glass-blur);
+    border-bottom: 1px solid var(--gw-glass-border) !important;
+    box-shadow: 0 6px 24px rgba(8, 145, 178, 0.10);
+    min-height: 60px;
+    height: auto !important;
+    position: relative;
+    z-index: var(--gw-z-topbar);
+    transition: none !important;
+}
+
+body:not(.pos-body) main > div.no-print:first-child > div {
+    padding: 9px var(--gw-space-4) !important;
+}
+
+/* Uniform Frosted Glass Pill Buttons in Topbar */
+body:not(.pos-body) main > div.no-print:first-child .side-bar-collapse,
+body:not(.pos-body) main > div.no-print:first-child .small-view-button,
+body:not(.pos-body) main > div.no-print:first-child details > summary,
+body:not(.pos-body) main > div.no-print:first-child #btnCalculator,
+body:not(.pos-body) main > div.no-print:first-child #view_todays_profit,
+body:not(.pos-body) main > div.no-print:first-child #show_unread_notifications,
+body:not(.pos-body) main > div.no-print:first-child button.tw-font-mono {
+    height: 40px !important;
+    min-height: var(--gw-click-min) !important;
+    min-width: var(--gw-click-min) !important;
+    padding: 0 12px !important;
+    border-radius: var(--gw-radius-control) !important;
+    background: rgba(255, 255, 255, 0.78) !important;
+    color: var(--gw-text-heading) !important;
+    border: 1px solid var(--gw-glass-border-subtle) !important;
+    box-shadow: 0 2px 8px rgba(8, 145, 178, 0.08);
+    font-size: 13.5px !important;
+    font-weight: 600 !important;
+    --tw-ring-shadow: 0 0 #0000 !important;
+    transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out !important;
+}
+
+body:not(.pos-body) main > div.no-print:first-child .side-bar-collapse:hover,
+body:not(.pos-body) main > div.no-print:first-child .small-view-button:hover,
+body:not(.pos-body) main > div.no-print:first-child details > summary:hover,
+body:not(.pos-body) main > div.no-print:first-child #btnCalculator:hover,
+body:not(.pos-body) main > div.no-print:first-child #view_todays_profit:hover,
+body:not(.pos-body) main > div.no-print:first-child #show_unread_notifications:hover,
+body:not(.pos-body) main > div.no-print:first-child button.tw-font-mono:hover {
+    background: #ecfeff !important;
+    border-color: var(--gw-primary-from) !important;
+    color: var(--gw-primary-from) !important;
+}
+
+/* Remove stray margin on profile summary */
+body:not(.pos-body) main > div.no-print:first-child details > summary.tw-dw-m-1 {
+    margin: 0 !important;
+}
+
+/* Make Calculator unmistakably labeled (Fixes Issue 1.3 visual ambiguity) */
+body:not(.pos-body) main > div.no-print:first-child #btnCalculator::after {
+    content: "Calc";
+    margin-left: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: inherit;
+}
+
+/* Primary Aqua-Teal CTA for POS button in Topbar */
+body:not(.pos-body) main > div.no-print:first-child a[href*="/pos/create"] {
+    min-height: var(--gw-click-min) !important;
+    padding: 0 16px !important;
+    border-radius: var(--gw-radius-control) !important;
+    background: var(--gw-primary-gradient) !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.35) !important;
+    box-shadow: 0 6px 18px rgba(8, 145, 178, 0.28) !important;
+    font-size: 13.5px !important;
+    font-weight: 600 !important;
+    text-decoration: none !important;
+    --tw-ring-shadow: 0 0 #0000 !important;
+}
+
+body:not(.pos-body) main > div.no-print:first-child a[href*="/pos/create"]:hover {
+    background: var(--gw-primary-gradient-hover) !important;
+    color: #ffffff !important;
+}
+
+/* Superadmin Active Subscription info icon (had inline white color) */
+body:not(.pos-body) main > div.no-print:first-child i.fa-info-circle {
+    color: var(--gw-primary-from) !important;
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid var(--gw-glass-border-subtle);
+    border-radius: var(--gw-radius-pill);
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+}
+
+/* Date badge tabular numbers */
+body:not(.pos-body) main > div.no-print:first-child button.tw-font-mono {
+    font-variant-numeric: tabular-nums;
+    cursor: default;
+}
+
+/* Notification unread count pill */
+body:not(.pos-body) #show_unread_notifications .notifications_count:not(:empty) {
+    background: var(--gw-warning) !important;
+    color: #ffffff !important;
+    border-radius: var(--gw-radius-pill);
+    padding: 2px 6px;
+    font-size: 11px;
+    margin-left: 4px;
+}
+
+/* Topbar Dropdown Menus & Popovers -> Frosted Glass */
+body:not(.pos-body) main > div.no-print:first-child details > ul,
+body:not(.pos-body) main > div.no-print:first-child .notifications-menu > ul.dropdown-menu {
+    background: rgba(255, 255, 255, 0.92) !important;
+    backdrop-filter: var(--gw-glass-blur);
+    -webkit-backdrop-filter: var(--gw-glass-blur);
+    border: 1px solid var(--gw-glass-border) !important;
+    border-radius: 18px !important;
+    box-shadow: 0 18px 42px rgba(8, 47, 73, 0.18) !important;
+    z-index: var(--gw-z-dropdown) !important;
+}
+
+body:not(.pos-body) main > div.no-print:first-child details > ul a {
+    color: var(--gw-text-body) !important;
+    border-radius: 10px !important;
+    min-height: 38px;
+}
+
+body:not(.pos-body) main > div.no-print:first-child details > ul a:hover {
+    background: var(--gw-primary-soft) !important;
+    color: var(--gw-primary-from) !important;
+}
+
+/* ==========================================================================
+   4. Shared Shell Primitives: Footer, Scroll-to-Top, Modals, Focus Ring
+   ========================================================================== */
+body:not(.pos-body) #scrollable-container > .tw-mt-auto p {
+    color: var(--gw-text-muted) !important;
+    font-size: 12.5px;
+}
+
+body:not(.pos-body) .scrolltop .scroll {
+    background: var(--gw-primary-gradient) !important;
+    color: #ffffff !important;
+    border-radius: var(--gw-radius-control) !important;
+    box-shadow: var(--gw-glass-shadow-sm);
+}
+
+/* Accessible visible focus rings on shell controls */
+body:not(.pos-body) aside.side-bar a:focus-visible,
+body:not(.pos-body) main > div.no-print:first-child button:focus-visible,
+body:not(.pos-body) main > div.no-print:first-child a:focus-visible,
+body:not(.pos-body) main > div.no-print:first-child summary:focus-visible {
+    outline: 2px solid var(--gw-primary-from) !important;
+    outline-offset: 2px;
+}
+
+/* Frosted Glass Modals & Popovers */
+body:not(.pos-body) .modal-content {
+    background: var(--gw-glass-bg-solid) !important;
+    border: 1px solid var(--gw-glass-border) !important;
+    border-radius: var(--gw-radius-card) !important;
+    box-shadow: 0 24px 54px rgba(8, 47, 73, 0.22) !important;
+    overflow: hidden;
+}
+
+body:not(.pos-body) .modal-header {
+    background: linear-gradient(135deg, rgba(224, 247, 255, 0.85), rgba(204, 251, 241, 0.65));
+    border-bottom: 1px solid var(--gw-glass-border-subtle);
+    color: var(--gw-text-heading);
+    padding: var(--gw-space-3) var(--gw-space-4);
+}
+
+body:not(.pos-body) .modal-title {
+    color: var(--gw-text-heading);
+    font-size: var(--gw-font-card-title);
+    font-weight: 700;
+}
+
+/* ==========================================================================
+   4B. Step 2 — Calm Glass Water Dashboard (1 Accent Scale + Red Due/Alert Only)
+   ========================================================================== */
+body:not(.pos-body) .gw-dash-header {
+    background: var(--gw-glass-bg-strong);
+    backdrop-filter: var(--gw-glass-blur);
+    -webkit-backdrop-filter: var(--gw-glass-blur);
+    border: 1px solid var(--gw-glass-border);
+    border-radius: var(--gw-radius-card);
+    box-shadow: var(--gw-glass-shadow-sm);
+    padding: 16px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+body:not(.pos-body) .gw-dash-title-wrap {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+body:not(.pos-body) .gw-dash-title {
+    margin: 0;
+    font-size: var(--gw-font-page-title);
+    font-weight: 800;
+    color: var(--gw-text-heading);
+}
+
+body:not(.pos-body) .gw-dash-today-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: var(--gw-radius-pill);
+    background: rgba(8, 145, 178, 0.10);
+    border: 1px solid rgba(8, 145, 178, 0.20);
+    color: var(--gw-text-heading);
+    font-size: 13px;
+}
+
+body:not(.pos-body) .gw-dash-today-pill i {
+    color: var(--gw-primary-from);
+}
+
+body:not(.pos-body) .gw-dash-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+body:not(.pos-body) .gw-date-btn {
+    height: var(--gw-control-h);
+    padding: 0 14px;
+    border-radius: var(--gw-radius-control);
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid var(--gw-glass-border-subtle);
+    color: var(--gw-text-heading);
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+body:not(.pos-body) .gw-date-btn i:first-child {
+    color: var(--gw-primary-from);
+}
+
+body:not(.pos-body) .gw-primary-cta {
+    height: var(--gw-control-h);
+    padding: 0 16px;
+    border-radius: var(--gw-radius-control);
+    background: var(--gw-primary-gradient);
+    color: #ffffff !important;
+    font-size: 13.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    text-decoration: none !important;
+    box-shadow: 0 6px 18px rgba(8, 145, 178, 0.25);
+}
+
+body:not(.pos-body) .gw-primary-cta:hover {
+    background: var(--gw-primary-gradient-hover);
+}
+
+/* 4-Card KPI Row */
+body:not(.pos-body) .gw-kpi-row {
+    display: flex;
+    flex-wrap: wrap;
+}
+
+body:not(.pos-body) .gw-kpi-row > [class*="col-"] {
+    display: flex;
+}
+
+body:not(.pos-body) .gw-kpi-card {
+    background: var(--gw-glass-bg-strong);
+    backdrop-filter: var(--gw-glass-blur);
+    -webkit-backdrop-filter: var(--gw-glass-blur);
+    border: 1px solid var(--gw-glass-border);
+    border-top: 3px solid var(--gw-primary-from);
+    border-radius: var(--gw-radius-card);
+    box-shadow: var(--gw-glass-shadow);
+    padding: 18px 20px;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+body:not(.pos-body) .gw-kpi-card.gw-kpi-alert {
+    border-top-color: var(--gw-danger);
+}
+
+body:not(.pos-body) .gw-kpi-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+body:not(.pos-body) .gw-kpi-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--gw-text-muted);
+}
+
+body:not(.pos-body) .gw-period-tag {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: var(--gw-radius-pill);
+    background: rgba(8, 145, 178, 0.12);
+    color: var(--gw-primary-from);
+    white-space: nowrap;
+}
+
+body:not(.pos-body) .gw-period-tag.dealership_margin_badge,
+body:not(.pos-body) .gw-period-tag.bg-green,
+body:not(.pos-body) .gw-period-tag.dealership_margin_badge.bg-green {
+    background-color: var(--gw-success-soft) !important;
+    color: var(--gw-success) !important;
+}
+
+body:not(.pos-body) .gw-period-tag.bg-red,
+body:not(.pos-body) .gw-period-tag.dealership_margin_badge.bg-red,
+body:not(.pos-body) .gw-period-tag.dealership_margin_badge[style*="220, 38, 38"],
+body:not(.pos-body) .gw-period-tag.dealership_margin_badge[style*="239, 68, 68"],
+body:not(.pos-body) .gw-period-tag.gw-tag-alert {
+    background-color: var(--gw-danger-soft) !important;
+    color: var(--gw-danger) !important;
+}
+
+body:not(.pos-body) .gw-kpi-value {
+    margin: 10px 0 8px 0;
+    font-size: 24px;
+    font-weight: 800;
+    color: var(--gw-text-heading);
+    line-height: 1.2;
+}
+
+body:not(.pos-body) .gw-kpi-value.gw-val-alert {
+    color: var(--gw-danger);
+}
+
+body:not(.pos-body) .gw-kpi-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid rgba(8, 145, 178, 0.10);
+}
+
+body:not(.pos-body) .gw-kpi-meta {
+    color: var(--gw-text-muted);
+    font-weight: 500;
+}
+
+body:not(.pos-body) .gw-kpi-link {
+    color: var(--gw-primary-from);
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+/* Dashboard Glass Tables */
+body:not(.pos-body) .gw-panel {
+    background: var(--gw-glass-bg-strong);
+    backdrop-filter: var(--gw-glass-blur);
+    -webkit-backdrop-filter: var(--gw-glass-blur);
+    border: 1px solid var(--gw-glass-border);
+    border-radius: var(--gw-radius-card);
+    box-shadow: var(--gw-glass-shadow);
+    overflow: hidden;
+}
+
+body:not(.pos-body) .gw-panel-header {
+    padding: 14px 18px;
+    border-bottom: 1px solid rgba(8, 145, 178, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+body:not(.pos-body) .gw-panel-title {
+    margin: 0;
+    font-size: var(--gw-font-card-title);
+    font-weight: 800;
+    color: var(--gw-text-heading);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+body:not(.pos-body) .gw-panel-title i {
+    color: var(--gw-primary-from);
+}
+
+body:not(.pos-body) .gw-period-sub {
+    display: inline-block;
+    margin-top: 3px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--gw-text-muted);
+}
+
+body:not(.pos-body) .gw-panel-action {
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: rgba(8, 145, 178, 0.10);
+    color: var(--gw-primary-from) !important;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: none !important;
+    white-space: nowrap;
+}
+
+body:not(.pos-body) .gw-table thead th {
+    background: rgba(224, 247, 255, 0.55);
+    color: var(--gw-text-heading);
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(8, 145, 178, 0.14);
+}
+
+body:not(.pos-body) .gw-table tbody td {
+    padding: 9px 10px;
+    font-size: var(--gw-font-table);
+    color: var(--gw-text-body);
+    vertical-align: middle;
+    border-top: 1px solid rgba(8, 145, 178, 0.08);
+}
+
+body:not(.pos-body) .gw-table th.text-right,
+body:not(.pos-body) .gw-table td.tabular-nums {
+    white-space: nowrap;
+}
+
+body:not(.pos-body) .gw-dsr-name {
+    display: block;
+    white-space: nowrap;
+    color: var(--gw-text-heading);
+    font-size: 13px;
+}
+
+body:not(.pos-body) .gw-code-tag {
+    display: inline-block;
+    margin-left: 4px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: rgba(8, 145, 178, 0.10);
+    color: var(--gw-text-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+body:not(.pos-body) .gw-rank-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 24px;
+    border-radius: 8px;
+    background: rgba(8, 145, 178, 0.12);
+    color: var(--gw-primary-from);
+    font-size: 11px;
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+body:not(.pos-body) .gw-status-pill {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: var(--gw-radius-pill);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+body:not(.pos-body) .gw-pill-teal {
+    background: var(--gw-success-soft);
+    color: var(--gw-success);
+}
+
+body:not(.pos-body) .gw-pill-amber {
+    background: var(--gw-warning-soft);
+    color: var(--gw-warning);
+}
+
+body:not(.pos-body) .gw-pill-danger {
+    background: var(--gw-danger-soft);
+    color: var(--gw-danger);
+}
+
+body:not(.pos-body) .gw-row-btn {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--gw-glass-border-subtle);
+    background: rgba(255, 255, 255, 0.85);
+    color: var(--gw-primary-from) !important;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-decoration: none !important;
+}
+
+/* ==========================================================================
+   5. Low-Spec Counter PC Performance Fallback (Rule H)
+   ========================================================================== */
+@media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce) {
+    body:not(.pos-body) aside.side-bar,
+    body:not(.pos-body) main > div.no-print:first-child,
+    body:not(.pos-body) main > div.no-print:first-child details > ul,
+    body:not(.pos-body) main > div.no-print:first-child .notifications-menu > ul.dropdown-menu {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+    }
+
+    body:not(.pos-body) aside.side-bar {
+        background: var(--gw-sidebar-bg-solid) !important;
+    }
+
+    body:not(.pos-body) main > div.no-print:first-child {
+        background: var(--gw-glass-bg-solid) !important;
+    }
+}
+
+body.gw-low-spec:not(.pos-body) aside.side-bar,
+body.gw-low-spec:not(.pos-body) main > div.no-print:first-child,
+body.gw-low-spec:not(.pos-body) .gw-glass-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+body.gw-low-spec:not(.pos-body) aside.side-bar {
+    background: var(--gw-sidebar-bg-solid) !important;
+}
+
+body.gw-low-spec:not(.pos-body) main > div.no-print:first-child,
+body.gw-low-spec:not(.pos-body) .gw-glass-card {
+    background: var(--gw-glass-bg-solid) !important;
+}
+
+/* ==========================================================================
+   6. Print / Invoice Protection (Rule H — Always Pure Black-on-White Paper)
+   ========================================================================== */
+@media print {
+    html,
+    html:has(body:not(.pos-body)),
+    body,
+    body:not(.pos-body),
+    body.pos-body,
+    body:not(.pos-body) .thetop,
+    body:not(.pos-body) main,
+    body:not(.pos-body) #scrollable-container,
+    body:not(.pos-body) .content-wrapper,
+    #receipt_section,
+    .invoice,
+    .print_section,
+    .modal-content {
+        background: #ffffff !important;
+        background-color: #ffffff !important;
+        background-image: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+        color: #000000 !important;
+    }
+}

@@ -256,17 +256,29 @@ $(document).ready(function() {
         };
     }
 
-    // Auto-sync Supplier from Company / Principal selection
+    // Track manual supplier selection so changing Company never overwrites a user-chosen Supplier
+    $(document).on('select2:select', '#supplier_id', function() {
+        $(this).data('auto-synced', false);
+    });
+
+    // Auto-sync Supplier from Company / Principal selection ONLY when Supplier is empty or previously auto-synced
     $(document).on('change', '#purchase_company_id', function() {
         var comp_id = $(this).val();
         if (!comp_id) {
             return;
         }
 
+        var currentSup = $('#supplier_id').val();
+        var wasAutoSynced = $('#supplier_id').data('auto-synced') === true;
+        if (currentSup && !wasAutoSynced) {
+            // Preserve the supplier explicitly chosen by the user
+            return;
+        }
+
         function setSupplierOption(sup_id, sup_name, sup_address) {
             if (sup_id) {
                 var option = new Option(sup_name, sup_id, true, true);
-                $('#supplier_id').empty().append(option).trigger('change');
+                $('#supplier_id').data('auto-synced', true).empty().append(option).trigger('change');
                 if (sup_address) {
                     $('#supplier_address_div').html(sup_address);
                 }

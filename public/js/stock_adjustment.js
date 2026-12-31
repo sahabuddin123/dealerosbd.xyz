@@ -16,10 +16,9 @@ $(document).ready(function() {
                     if (ui.content.length == 1) {
                         ui.item = ui.content[0];
                         if (ui.item.qty_available > 0 && ui.item.enable_stock == 1) {
-                            $(this)
-                                .data('ui-autocomplete')
-                                ._trigger('select', 'autocompleteselect', ui);
+                            $(this).val('');
                             $(this).autocomplete('close');
+                            stock_adjustment_product_row(ui.item.variation_id);
                         }
                     } else if (ui.content.length == 0) {
                         swal(LANG.no_products_found);
@@ -31,8 +30,9 @@ $(document).ready(function() {
                     }
                 },
                 select: function(event, ui) {
+                    event.preventDefault();
                     if (ui.item.qty_available > 0) {
-                        $(this).val(null);
+                        $(this).val('');
                         stock_adjustment_product_row(ui.item.variation_id);
                     } else {
                         alert(LANG.out_of_stock);
@@ -102,7 +102,20 @@ $(document).ready(function() {
         ignoreReadonly: true,
     });
 
-    $('form#stock_adjustment_form').validate();
+    $('form#stock_adjustment_form').validate({
+        submitHandler: function(form) {
+            if ($('table#stock_adjustment_product_table tbody tr.product_row').length === 0) {
+                toastr.warning(typeof LANG !== 'undefined' && LANG.no_products_added ? LANG.no_products_added : 'Please add at least one product.');
+                return false;
+            }
+            var submitBtn = $(form).find('button[type="submit"]');
+            if (submitBtn.data('submitting')) {
+                return false;
+            }
+            submitBtn.data('submitting', true).prop('disabled', true);
+            form.submit();
+        }
+    });
 
     stock_adjustment_table = $('#stock_adjustment_table').DataTable({
         processing: true,
@@ -161,8 +174,44 @@ $(document).ready(function() {
     });
 });
 
+var sa_adding_in_flight = {};
+var sa_last_added_ts = {};
+
 function stock_adjustment_product_row(variation_id) {
-    var row_index = parseInt($('#product_row_index').val());
+    var vidKey = String(variation_id);
+    var nowTs = Date.now();
+    // Guard against accidental double-trigger within 500ms or while AJAX is in flight
+    if (sa_adding_in_flight[vidKey] || (sa_last_added_ts[vidKey] && (nowTs - sa_last_added_ts[vidKey]) < 500)) {
+        return;
+    }
+
+    // If this variation already exists in the table, increment its quantity instead of creating a duplicate row
+    var existingRow = null;
+    $('table#stock_adjustment_product_table tbody tr.product_row').each(function() {
+        var rowVid = $(this).find('input[name$="[variation_id]"]').val();
+        if (String(rowVid) === vidKey) {
+            existingRow = $(this);
+            return false;
+        }
+    });
+    if (existingRow) {
+        var qtyInput = existingRow.find('input.product_quantity');
+        var curQty = parseFloat(__read_number(qtyInput)) || 0;
+        var maxAvail = parseFloat(qtyInput.data('qty_available'));
+        if (!isNaN(maxAvail) && (curQty + 1) > maxAvail) {
+            toastr.warning('Maximum available stock reached for this item.');
+            return;
+        }
+        __write_number(qtyInput, curQty + 1);
+        update_table_row(existingRow);
+        sa_last_added_ts[vidKey] = nowTs;
+        return;
+    }
+
+    sa_adding_in_flight[vidKey] = true;
+    sa_last_added_ts[vidKey] = nowTs;
+    var row_index = parseInt($('#product_row_index').val()) || 0;
+    $('#product_row_index').val(row_index + 1);
     var location_id = $('select#location_id').val();
     $.ajax({
         method: 'POST',
@@ -172,7 +221,9 @@ function stock_adjustment_product_row(variation_id) {
         success: function(result) {
             $('table#stock_adjustment_product_table tbody').append(result);
             update_table_total();
-            $('#product_row_index').val(row_index + 1);
+        },
+        complete: function() {
+            delete sa_adding_in_flight[vidKey];
         },
     });
 }

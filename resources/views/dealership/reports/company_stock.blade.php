@@ -50,6 +50,10 @@
                     <label style="font-size: 12px; font-weight: 700; color: #475569;">Filter by Principal / Company:</label>
                     {!! Form::select('company_id', $companies, $company_id, ['class' => 'form-control select2', 'style' => 'width: 100%;']) !!}
                 </div>
+                <div class="col-md-3 col-sm-6">
+                    <label style="font-size: 12px; font-weight: 700; color: #475569;">Expiry Status:</label>
+                    {!! Form::select('expiry_filter', ['' => 'All Products', 'expired' => 'Expired Only', 'expiring_30' => 'Expiring Within 30 Days', 'has_expiry' => 'With Expiry Date'], $expiry_filter ?? '', ['class' => 'form-control', 'style' => 'width: 100%;']) !!}
+                </div>
                 <div class="col-md-4 col-sm-6">
                     <button type="submit" class="btn btn-primary" style="font-weight: 600; border-radius: 6px;">
                         <i class="fa fa-filter"></i> Filter Stock
@@ -132,14 +136,15 @@
                 <table class="table table-bordered table-striped" id="stock_report_table" style="margin-bottom: 0; width: 100%; font-size: 11.5px;">
                     <thead>
                         <tr style="background: #0f172a; color: #ffffff;">
-                            <th style="padding: 8px 10px; width: 25%;">Product Name</th>
-                            <th style="padding: 8px 10px; width: 10%;">SKU</th>
-                            <th style="padding: 8px 10px; width: 14%;">Company</th>
-                            <th style="padding: 8px 10px; width: 11%; text-align: center;">Stock in Hand</th>
-                            <th style="padding: 8px 10px; width: 9%; text-align: right;">DP (Cost)</th>
-                            <th style="padding: 8px 10px; width: 9%; text-align: right;">TP (Trade)</th>
-                            <th style="padding: 8px 10px; width: 11%; text-align: right;">DP Valuation</th>
-                            <th style="padding: 8px 10px; width: 11%; text-align: right;">TP Valuation</th>
+                            <th style="padding: 8px 10px; width: 22%;">Product Name</th>
+                            <th style="padding: 8px 10px; width: 8%;">SKU</th>
+                            <th style="padding: 8px 10px; width: 13%;">Company</th>
+                            <th style="padding: 8px 10px; width: 10%; text-align: center;">Stock in Hand</th>
+                            <th style="padding: 8px 10px; width: 11%; text-align: center;">Nearest Expiry</th>
+                            <th style="padding: 8px 10px; width: 8%; text-align: right;">DP (Cost)</th>
+                            <th style="padding: 8px 10px; width: 8%; text-align: right;">TP (Trade)</th>
+                            <th style="padding: 8px 10px; width: 10%; text-align: right;">DP Valuation</th>
+                            <th style="padding: 8px 10px; width: 10%; text-align: right;">TP Valuation</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -147,6 +152,9 @@
                             @php
                                 $dp_val = $item->current_stock * $item->dp;
                                 $tp_val = $item->current_stock * $item->tp;
+                                $exp_date = $item->nearest_expiry ?? null;
+                                $is_expired = !empty($exp_date) && $exp_date < date('Y-m-d');
+                                $is_expiring_soon = !empty($exp_date) && !$is_expired && $exp_date <= date('Y-m-d', strtotime('+30 days'));
                             @endphp
                             <tr style="vertical-align: middle;">
                                 <td style="padding: 6px 10px;"><strong>{{ $item->product_name }}</strong></td>
@@ -155,6 +163,16 @@
                                 <td style="padding: 6px 10px; text-align: center;" class="{{ $item->current_stock <= 0 ? 'text-red font-bold' : '' }}">
                                     <strong>{{ number_format($item->current_stock, 2) }}</strong> {{ $item->unit_name }}
                                 </td>
+                                <td style="padding: 6px 10px; text-align: center;">
+                                    @if(!empty($exp_date))
+                                        <span class="label {{ $is_expired ? 'bg-red' : ($is_expiring_soon ? 'bg-yellow' : 'bg-teal') }}" style="font-size: 10.5px;">
+                                            {{ @format_date($exp_date) }}
+                                            @if($is_expired) (Expired) @elseif($is_expiring_soon) (Soon) @endif
+                                        </span>
+                                    @else
+                                        <span class="text-muted">&mdash;</span>
+                                    @endif
+                                </td>
                                 <td style="padding: 6px 10px; text-align: right;"><span class="display_currency" data-currency_symbol="true">{{ $item->dp }}</span></td>
                                 <td style="padding: 6px 10px; text-align: right;"><span class="display_currency" data-currency_symbol="true">{{ $item->tp }}</span></td>
                                 <td style="padding: 6px 10px; text-align: right; color: #2563eb; font-weight: 700;"><span class="display_currency" data-currency_symbol="true">{{ $dp_val }}</span></td>
@@ -162,25 +180,32 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="8" class="text-center text-muted" style="padding: 24px;">No stock items available.</td>
+                                <td colspan="9" class="text-center text-muted" style="padding: 24px;">No stock items available.</td>
                             </tr>
                         @endforelse
                     </tbody>
                     <tfoot>
                         @if(($damage_capital ?? 0) > 0)
                         <tr style="background: #f8fafc; font-weight: 700;">
-                            <td colspan="6" style="padding: 7px 10px; text-align: right; color: #334155;">Product Stock Subtotal:</td>
+                            <td colspan="7" style="padding: 7px 10px; text-align: right; color: #334155;">Product Stock Subtotal:</td>
                             <td style="padding: 7px 10px; text-align: right; color: #2563eb;"><span class="display_currency" data-currency_symbol="true">{{ $base_dp_valuation ?? $total_dp_valuation }}</span></td>
                             <td style="padding: 7px 10px; text-align: right; color: #16a34a;"><span class="display_currency" data-currency_symbol="true">{{ $total_tp_valuation }}</span></td>
                         </tr>
                         <tr style="background: #fffbeb; font-weight: 700;">
-                            <td colspan="6" style="padding: 7px 10px; text-align: right; color: #b45309;">+ Unsettled Damage Capital (Added to Purchase Stock Value):</td>
+                            <td colspan="7" style="padding: 7px 10px; text-align: right; color: #b45309;">+ Unsettled Damage Capital (Added to Purchase Stock Value):</td>
                             <td style="padding: 7px 10px; text-align: right; color: #d97706;">+<span class="display_currency" data-currency_symbol="true">{{ $damage_capital }}</span></td>
                             <td style="padding: 7px 10px; text-align: right; color: #94a3b8;">&mdash;</td>
                         </tr>
                         @endif
+                        @if(($free_goods_amount_capital ?? 0) > 0)
+                        <tr style="background: #ecfdf5; font-weight: 700;">
+                            <td colspan="7" style="padding: 7px 10px; text-align: right; color: #047857;">+ Free Goods Cash Settlement (Added to Purchase Stock Value):</td>
+                            <td style="padding: 7px 10px; text-align: right; color: #059669;">+<span class="display_currency" data-currency_symbol="true">{{ $free_goods_amount_capital }}</span></td>
+                            <td style="padding: 7px 10px; text-align: right; color: #94a3b8;">&mdash;</td>
+                        </tr>
+                        @endif
                         <tr style="background: #f1f5f9; font-weight: 900; border-top: 2px solid #0f172a;">
-                            <td colspan="6" style="padding: 8px 10px; text-align: right; text-transform: uppercase;">Total Stock Valuation (Capital by DP / Sales Potential by TP):</td>
+                            <td colspan="7" style="padding: 8px 10px; text-align: right; text-transform: uppercase;">Total Stock Valuation (Capital by DP / Sales Potential by TP):</td>
                             <td style="padding: 8px 10px; text-align: right; color: #2563eb; font-size: 12.5px;"><span class="display_currency" data-currency_symbol="true">{{ $total_dp_valuation }}</span></td>
                             <td style="padding: 8px 10px; text-align: right; color: #16a34a; font-size: 12.5px;"><span class="display_currency" data-currency_symbol="true">{{ $total_tp_valuation }}</span></td>
                         </tr>

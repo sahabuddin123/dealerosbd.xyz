@@ -57,19 +57,19 @@
             ajax: '{{action([\App\Http\Controllers\DealershipController::class, 'dsrsIndex'])}}',
             columnDefs: [
                 {
-                    targets: [8, 9],
+                    targets: [5, 6, 8, 9],
                     orderable: false,
                     searchable: false,
                 },
             ],
             columns: [
-                { data: 'full_name', name: 'surname' },
+                { data: 'full_name', name: 'full_name' },
                 { data: 'username', name: 'username' },
                 { data: 'contact_number', name: 'contact_number' },
                 { data: 'cmmsn_percent', name: 'cmmsn_percent' },
                 { data: 'dsr_target', name: 'dsr_target' },
-                { data: 'total_sales', name: 'total_sales', className: 'text-right' },
-                { data: 'total_due', name: 'total_due', className: 'text-right' },
+                { data: 'total_sales', name: 'total_sales', className: 'text-right', searchable: false },
+                { data: 'total_due', name: 'total_due', className: 'text-right', searchable: false },
                 { data: 'assigned_routes', name: 'assigned_routes' },
                 { data: 'status', name: 'status' },
                 { data: 'action', name: 'action' }

@@ -239,104 +239,77 @@ class HomeController extends Controller
             ->whereDate('transaction_date', date('Y-m-d'))
             ->count();
 
-        // Top Companies by Sales with full line item and product mapping
-        $companies = \App\DealershipCompany::where('business_id', $business_id)->get();
-        $top_companies = $companies->map(function($comp) use ($business_id) {
-            $line_sales = \DB::table('transaction_sell_lines as tsl')
-                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
-                ->join('products as p', 'tsl.product_id', '=', 'p.id')
-                ->join('variations as v', 'tsl.variation_id', '=', 'v.id')
-                ->where('t.business_id', $business_id)
-                ->where('t.type', 'sell')
-                ->where('t.status', 'final')
-                ->where(function($q) use ($comp) {
-                    $q->where('p.company_id', $comp->id)
-                      ->orWhere('p.brand_id', $comp->id)
-                      ->orWhere('t.company_id', $comp->id);
-                })
-                ->select([
-                    \DB::raw('SUM((tsl.quantity - COALESCE(tsl.quantity_returned, 0)) * tsl.unit_price_inc_tax) as total_sales'),
-                    \DB::raw('SUM((tsl.quantity - COALESCE(tsl.quantity_returned, 0)) * COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)) as total_cogs'),
-                    \DB::raw('COUNT(DISTINCT t.id) as total_invoices')
-                ])
-                ->first();
+        // Dashboard default period (Current Month — matches default date filter)
+        $dash_start = date('Y-m-01');
+        $dash_end = date('Y-m-d');
+        $dash_period_label = date('01 M Y') . ' – ' . date('d M Y');
 
-            // Claims / Subsidies for this company allocated via product ownership
-            $subsidies = floatval(\DB::table('transaction_sell_lines as tsl')
-                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
-                ->join('products as p', 'tsl.product_id', '=', 'p.id')
-                ->where('t.business_id', $business_id)
-                ->where('t.type', 'sell')
-                ->where('t.status', 'final')
-                ->where('t.company_discount_amount', '>', 0)
-                ->where(function($q) use ($comp) {
-                    $q->where('p.company_id', $comp->id)->orWhere('p.brand_id', $comp->id);
-                })
-                ->sum(\DB::raw('
-                    CASE 
-                        WHEN tsl.company_discount_amount > 0 THEN tsl.company_discount_amount
-                        WHEN t.total_before_tax > 0 THEN ROUND(t.company_discount_amount * (tsl.quantity * tsl.unit_price) / t.total_before_tax, 2)
-                        ELSE 0
-                    END
-                ')) ?? 0);
+        // Top Companies by Sales for the Dashboard Period via authoritative P&L/Profitability breakdown
+        $company_breakdown = $this->transactionUtil->getCompanyProfitabilityBreakdown($business_id, $dash_start, $dash_end);
 
-            // Stock in hand for this company (DP Cost + Company Unsettled Damage Capital)
-            $stock_val_base = floatval(\DB::table('products as p')
-                ->join('variations as v', 'p.id', '=', 'v.product_id')
-                ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
-                ->where('p.business_id', $business_id)
-                ->where(function($q) use ($comp) {
-                    $q->where('p.company_id', $comp->id)->orWhere('p.brand_id', $comp->id);
-                })
-                ->sum(\DB::raw('COALESCE(vld.qty_available, 0) * COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)')) ?? 0);
-            $comp_damage_capital = $this->transactionUtil->getUnsettledDamageCapital($business_id, null, null, null, null, $comp->id);
-            $comp_free_goods_capital = $this->transactionUtil->getFreeGoodsAmountCapital($business_id, null, null, null, $comp->id);
-            $stock_val = $stock_val_base + $comp_damage_capital + $comp_free_goods_capital;
+        // Live Warehouse Stock per Company (strictly p.company_id — never colliding p.brand_id)
+        $stock_by_comp = \DB::table('products as p')
+            ->join('variations as v', 'p.id', '=', 'v.product_id')
+            ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
+            ->where('p.business_id', $business_id)
+            ->whereNotNull('p.company_id')
+            ->groupBy('p.company_id')
+            ->select(
+                'p.company_id',
+                \DB::raw('SUM(COALESCE(vld.qty_available, 0) * COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)) as stock_val_base')
+            )
+            ->pluck('stock_val_base', 'p.company_id');
 
-            $sales = floatval($line_sales->total_sales ?? 0);
-            $cogs = floatval($line_sales->total_cogs ?? 0);
-            $gross_profit = ($sales + $subsidies) - $cogs;
-            $margin = ($sales + $subsidies) > 0 ? ($gross_profit / ($sales + $subsidies)) * 100 : 0;
+        $top_companies = collect($company_breakdown)
+            ->sortByDesc('total_sells')
+            ->take(8)
+            ->map(function ($row) use ($business_id, $stock_by_comp) {
+                $cid = $row['id'];
+                $stock_base = floatval($stock_by_comp[$cid] ?? 0);
+                $comp_dmg = $this->transactionUtil->getUnsettledDamageCapital($business_id, null, null, null, null, $cid);
+                $comp_fg = $this->transactionUtil->getFreeGoodsAmountCapital($business_id, null, null, null, $cid);
 
-            return (object)[
-                'id' => $comp->id,
-                'name' => $comp->name,
-                'code' => $comp->code,
-                'total_sales' => $sales,
-                'total_subsidies' => $subsidies,
-                'stock_val' => $stock_val,
-                'gross_profit' => $gross_profit,
-                'margin_pct' => round($margin, 2),
-                'total_invoices' => intval($line_sales->total_invoices ?? 0)
-            ];
-        })
-        ->sortByDesc('total_sales')
-        ->values()
-        ->take(8);
+                return (object) [
+                    'id' => $cid,
+                    'name' => $row['company'],
+                    'code' => $row['code'],
+                    'total_sales' => $row['total_sells'],
+                    'total_subsidies' => $row['company_subsidies'],
+                    'stock_val' => $stock_base + $comp_dmg + $comp_fg,
+                    'gross_profit' => $row['net_realized_profit'],
+                    'margin_pct' => $row['margin_pct'],
+                    'total_invoices' => $row['total_invoices'],
+                ];
+            })
+            ->values();
 
-        // Top DSR Performance
+        // Top DSR Performance for the SAME Dashboard Period (with Advance separated from Due)
         $top_dsrs = \App\User::where('business_id', $business_id)
             ->where(function($q) {
                 $q->where('is_dsr', 1)->orWhere('is_cmmsn_agnt', 1);
             })
             ->get()
-            ->map(function($dsr) use ($business_id) {
+            ->map(function($dsr) use ($business_id, $dash_start, $dash_end) {
                 $txns = \App\Transaction::where('business_id', $business_id)
                     ->where('type', 'sell')
                     ->where('status', 'final')
+                    ->whereDate('transaction_date', '>=', $dash_start)
+                    ->whereDate('transaction_date', '<=', $dash_end)
                     ->where(function($q) use ($dsr) {
                         $q->where('commission_agent', $dsr->id)->orWhere('dsr_user_id', $dsr->id);
                     })
                     ->with('payment_lines')
                     ->get();
-                $sales = $txns->sum('final_total');
-                $collected = 0;
+                $sales = floatval($txns->sum('final_total'));
+                $collected = 0.0;
                 foreach ($txns as $t) {
-                    $collected += $t->payment_lines->sum('amount');
+                    $collected += floatval($t->payment_lines->sum('amount'));
                 }
+                $due = max(0.0, $sales - $collected);
+                $advance = max(0.0, $collected - $sales);
                 $target = floatval($dsr->dsr_target ?? 0);
                 $pct = $target > 0 ? ($sales / $target) * 100 : 100;
-                $collection_pct = $sales > 0 ? ($collected / $sales) * 100 : 100;
+                $collection_pct = $sales > 0 ? min(100.0, ($collected / $sales) * 100) : 0.0;
 
                 return [
                     'id' => $dsr->id,
@@ -344,11 +317,15 @@ class HomeController extends Controller
                     'routes' => $dsr->assigned_routes ?? 'All Routes',
                     'sales' => $sales,
                     'collected' => $collected,
-                    'due' => $sales - $collected,
+                    'due' => $due,
+                    'advance' => $advance,
                     'target' => $target,
                     'achievement_pct' => $pct,
                     'collection_pct' => round($collection_pct, 1),
                 ];
+            })
+            ->filter(function ($d) {
+                return $d['sales'] > 0 || $d['collected'] > 0;
             })
             ->sortByDesc('sales')
             ->values()
@@ -372,6 +349,7 @@ class HomeController extends Controller
             'free_goods_amount_capital',
             'today_sales',
             'today_invoices_count',
+            'dash_period_label',
             'top_companies',
             'top_dsrs'
         ));
@@ -440,9 +418,9 @@ class HomeController extends Controller
             $pl_data = $this->transactionUtil->getProfitLossDetails($business_id, $location_id, $start, $end, $created_by, $permitted_locations);
 
             $realized_revenue = floatval($pl_data['realized_revenue'] ?? ($pl_data['net_market_sales'] + $pl_data['realized_subsidies']));
-            $true_gross_profit = floatval($pl_data['gross_profit'] ?? 0);
+            $true_gross_profit = floatval($pl_data['realized_gross_profit'] ?? (($pl_data['gross_profit'] ?? 0) + ($pl_data['realized_subsidies'] ?? 0)));
             $cogs_val = floatval($pl_data['realized_cogs'] ?? 0);
-            $margin_pct = floatval($pl_data['margin_pct'] ?? 0);
+            $margin_pct = $realized_revenue > 0 ? ($true_gross_profit / $realized_revenue) * 100 : 0;
 
             $total_principal_recovery = floatval($pl_data['total_principal_claims'] ?? ($pl_data['realized_subsidies'] + $pl_data['outstanding_claims']));
             $realized_subsidies = floatval($pl_data['realized_subsidies'] ?? 0);

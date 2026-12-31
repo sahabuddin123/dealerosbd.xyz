@@ -1886,13 +1886,14 @@ class TransactionUtil extends Util
 
             $output['show_qr_code'] = ! empty($il->show_qr_code) ? true : false;
             $zatca_qr = ! empty($il->common_settings['zatca_qr']) ? true : false;
+            $qr_code_text = '';
             if ($zatca_qr) {
                 $total_order_tax = $transaction->tax_amount + $total_line_taxes;
                 $zatca_phase = ! empty($il->common_settings['zatca_phase']) ? $il->common_settings['zatca_phase'] : '';
                 $qr_code_text = $this->_zatca_qr_text($business_details->name, $business_details->tax_number_1, $transaction, $total_order_tax, $zatca_phase);
             } 
 
-            if ($transaction->status == 'final') {
+            if ($transaction->status == 'final' && ! empty($qr_code_text)) {
                 $output['qr_code_text'] = $qr_code_text;
             }
         }
@@ -4125,6 +4126,42 @@ class TransactionUtil extends Util
      */
     public function getOpeningClosingStock($business_id, $date, $location_id, $is_opening = false, $by_sale_price = false, $filters = [], $permitted_locations = null)
     {
+        // For current / end-of-day closing stock (when no per-user filter is applied),
+        // use authoritative live physical warehouse stock (variation_location_details) so
+        // P&L Closing Stock matches Dashboard Stock, Stock Report, Company Stock & Balance Sheet identically.
+        if (! $is_opening && empty($filters['user_id']) && ! empty($date) && $date >= date('Y-m-d')) {
+            $vld_q = DB::table('variation_location_details as vld')
+                ->join('variations as v', 'v.id', '=', 'vld.variation_id')
+                ->join('products as p', 'p.id', '=', 'v.product_id')
+                ->where('p.business_id', $business_id)
+                ->where('p.enable_stock', 1);
+
+            if (! empty($filters['category_id'])) {
+                $vld_q->where('p.category_id', $filters['category_id']);
+            }
+            if (! empty($filters['sub_category_id'])) {
+                $vld_q->where('p.sub_category_id', $filters['sub_category_id']);
+            }
+            if (! empty($filters['brand_id'])) {
+                $vld_q->where('p.brand_id', $filters['brand_id']);
+            }
+            if (! empty($filters['unit_id'])) {
+                $vld_q->where('p.unit_id', $filters['unit_id']);
+            }
+            if (! empty($permitted_locations) && $permitted_locations != 'all') {
+                $vld_q->whereIn('vld.location_id', $permitted_locations);
+            }
+            if (! empty($location_id)) {
+                $vld_q->where('vld.location_id', $location_id);
+            }
+
+            $price_expr = $by_sale_price
+                ? 'COALESCE(NULLIF(v.tp, 0), v.sell_price_inc_tax, v.default_sell_price, 0)'
+                : 'COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)';
+
+            return floatval($vld_q->select(DB::raw("SUM(COALESCE(vld.qty_available, 0) * {$price_expr}) as stock"))->value('stock') ?? 0);
+        }
+
         $query = PurchaseLine::join(
             'transactions as purchase',
             'purchase_lines.transaction_id',
@@ -5215,9 +5252,9 @@ class TransactionUtil extends Util
         }
 
         $discount_sums = $dealer_discount_q->select(
-            DB::raw('SUM(dealer_discount_amount) as total_dealer_discount'),
-            DB::raw('SUM(company_discount_amount) as total_company_discount'),
-            DB::raw('SUM(products_damage_amount) as total_damage_deductions')
+            DB::raw("SUM(IF(discount_type = 'percentage', (total_before_tax * discount_amount / 100), COALESCE(discount_amount, 0)) + COALESCE(dealer_discount_amount, 0)) as total_dealer_discount"),
+            DB::raw('SUM(COALESCE(company_discount_amount, 0)) as total_company_discount'),
+            DB::raw('SUM(COALESCE(products_damage_amount, 0)) as total_damage_deductions')
         )->first();
 
         $total_dealer_discount = floatval($discount_sums->total_dealer_discount ?? 0);
@@ -5228,11 +5265,15 @@ class TransactionUtil extends Util
         // Damage deductions are transferred to Stock Value (By Purchase Price) as capital,
         // so they neither reduce Gross Profit nor get added back to Net Profit.
         $trading_sales = $total_tp - $total_dealer_discount - $total_company_discount;
+        $realized_revenue = $total_tp - $total_dealer_discount;
         $gross_profit = $trading_sales - $total_cogs;
+        $realized_gross_profit = $realized_revenue - $total_cogs;
 
         return [
             'cogs' => $total_cogs,
             'gross_profit' => $gross_profit,
+            'realized_gross_profit' => $realized_gross_profit,
+            'realized_revenue' => $realized_revenue,
             'gross_tp' => $total_tp,
             'trading_sales' => $trading_sales,
             'net_market_sales' => $net_market_sales,
@@ -5240,6 +5281,195 @@ class TransactionUtil extends Util
             'company_discount' => $total_company_discount,
             'damage_deductions' => $total_damage_deductions,
         ];
+    }
+
+    /**
+     * Authoritative company-wise profitability breakdown using the exact same
+     * FIFO lot + DP fallback COGS logic as getAuthoritativeDeliveredCogsAndProfit().
+     * Ensures Dashboard, P&L, and Company Profitability Matrix reconcile identically.
+     */
+    public function getCompanyProfitabilityBreakdown($business_id, $start_date = null, $end_date = null, $location_id = null, $permitted_locations = null)
+    {
+        $companies = \App\DealershipCompany::where('business_id', $business_id)->get()->keyBy('id');
+
+        $lines_q = TransactionSellLine::join('transactions as sale', 'transaction_sell_lines.transaction_id', '=', 'sale.id')
+            ->join('products as P', 'transaction_sell_lines.product_id', '=', 'P.id')
+            ->leftJoin('variations as V', 'transaction_sell_lines.variation_id', '=', 'V.id')
+            ->where('sale.business_id', $business_id)
+            ->where('sale.type', 'sell')
+            ->where('sale.status', 'final')
+            ->where('transaction_sell_lines.children_type', '!=', 'combo');
+
+        if (! empty($start_date) && ! empty($end_date)) {
+            if ($start_date == $end_date) {
+                $lines_q->whereDate('sale.transaction_date', $start_date);
+            } else {
+                $lines_q->whereDate('sale.transaction_date', '>=', $start_date)
+                    ->whereDate('sale.transaction_date', '<=', $end_date);
+            }
+        }
+        if (! empty($location_id)) {
+            $lines_q->where('sale.location_id', $location_id);
+        }
+        if (! empty($permitted_locations) && $permitted_locations != 'all') {
+            $lines_q->whereIn('sale.location_id', $permitted_locations);
+        }
+
+        $lines = $lines_q->select(
+            'transaction_sell_lines.id as sell_line_id',
+            'transaction_sell_lines.transaction_id',
+            'P.company_id',
+            'transaction_sell_lines.quantity as orig_qty',
+            'transaction_sell_lines.quantity_returned as ret_qty',
+            'transaction_sell_lines.unit_price as line_unit_price',
+            'transaction_sell_lines.unit_price_inc_tax as tp_price',
+            'transaction_sell_lines.company_discount_amount as line_co_disc',
+            'sale.total_before_tax as tx_tbt',
+            'sale.discount_type as tx_disc_type',
+            'sale.discount_amount as tx_disc_amt',
+            'sale.dealer_discount_amount as tx_dealer_disc',
+            'sale.company_discount_amount as tx_co_disc',
+            'V.dp as v_dp',
+            'V.default_purchase_price as v_default_cost'
+        )->get();
+
+        $tspl_lots = collect();
+        if ($lines->isNotEmpty()) {
+            $line_ids = $lines->pluck('sell_line_id')->toArray();
+            $tspl_lots = DB::table('transaction_sell_lines_purchase_lines as tspl')
+                ->leftJoin('purchase_lines as pl', 'tspl.purchase_line_id', '=', 'pl.id')
+                ->whereIn('tspl.sell_line_id', $line_ids)
+                ->select(
+                    'tspl.id as tspl_id',
+                    'tspl.sell_line_id',
+                    'tspl.quantity as tspl_qty',
+                    'tspl.qty_returned as tspl_ret_qty',
+                    'pl.purchase_price_inc_tax as pl_cost'
+                )
+                ->orderBy('tspl.id', 'asc')
+                ->get()
+                ->groupBy('sell_line_id');
+        }
+
+        // Precompute each transaction's net delivered line total so invoice-level discounts allocate cleanly to 100%
+        $tx_line_sums = [];
+        foreach ($lines as $sl) {
+            $eff_qty = max(0, (float)$sl->orig_qty - (float)($sl->ret_qty ?? 0));
+            $tx_line_sums[$sl->transaction_id] = ($tx_line_sums[$sl->transaction_id] ?? 0.0) + ($eff_qty * (float)$sl->tp_price);
+        }
+
+        $buckets = [];
+        foreach ($companies as $cid => $comp) {
+            $buckets[$cid] = [
+                'id' => $comp->id,
+                'company' => $comp->name,
+                'code' => $comp->code,
+                'total_sells' => 0.0,
+                'company_subsidies' => 0.0,
+                'dealer_discount' => 0.0,
+                'estimated_cogs' => 0.0,
+                'invoice_ids' => [],
+            ];
+        }
+
+        foreach ($lines as $sl) {
+            $cid = $sl->company_id;
+            if (empty($cid) || ! isset($buckets[$cid])) {
+                continue;
+            }
+
+            $eff_qty = max(0, (float)$sl->orig_qty - (float)($sl->ret_qty ?? 0));
+            $line_sales = $eff_qty * (float)$sl->tp_price;
+            $buckets[$cid]['total_sells'] += $line_sales;
+            $buckets[$cid]['invoice_ids'][$sl->transaction_id] = true;
+
+            $denom = ($tx_line_sums[$sl->transaction_id] ?? 0) > 0 ? $tx_line_sums[$sl->transaction_id] : (float)$sl->tx_tbt;
+            $share = $denom > 0 ? ($line_sales / $denom) : 0.0;
+
+            // Allocate company trade discount
+            if ((float)$sl->line_co_disc > 0) {
+                $buckets[$cid]['company_subsidies'] += (float)$sl->line_co_disc;
+            } elseif ((float)$sl->tx_co_disc > 0 && $share > 0) {
+                $buckets[$cid]['company_subsidies'] += (float)$sl->tx_co_disc * $share;
+            }
+
+            // Allocate dealer discount (exact same formula as P&L: percentage/fixed discount_amount + dealer_discount_amount)
+            $tx_total_dealer_disc = ($sl->tx_disc_type === 'percentage'
+                ? ((float)$sl->tx_tbt * (float)$sl->tx_disc_amt / 100.0)
+                : (float)($sl->tx_disc_amt ?? 0)) + (float)($sl->tx_dealer_disc ?? 0);
+            if ($tx_total_dealer_disc > 0 && $share > 0) {
+                $buckets[$cid]['dealer_discount'] += $tx_total_dealer_disc * $share;
+            }
+
+            // Authoritative COGS (FIFO lots + DP fallback for any unmapped remaining qty)
+            $lots = $tspl_lots->get($sl->sell_line_id, collect());
+            $line_cogs = 0.0;
+            if ($lots->count() > 0) {
+                $rem_eff = $eff_qty;
+                foreach ($lots as $lot) {
+                    if ($rem_eff <= 0) {
+                        break;
+                    }
+                    $avail_lot_qty = max(0, (float)$lot->tspl_qty - (float)($lot->tspl_ret_qty ?? 0));
+                    if ($avail_lot_qty <= 0) {
+                        continue;
+                    }
+                    $alloc_qty = min($avail_lot_qty, $rem_eff);
+                    $rem_eff -= $alloc_qty;
+                    $lot_cost = (float)$lot->pl_cost > 0
+                        ? (float)$lot->pl_cost
+                        : ((float)$sl->v_dp > 0 ? (float)$sl->v_dp : (float)($sl->v_default_cost ?? 0));
+                    $line_cogs += ($alloc_qty * $lot_cost);
+                }
+                if ($rem_eff > 0) {
+                    $unit_cost = (float)$sl->v_dp > 0 ? (float)$sl->v_dp : (float)($sl->v_default_cost ?? 0);
+                    $line_cogs += ($rem_eff * $unit_cost);
+                }
+            } else {
+                $unit_cost = (float)$sl->v_dp > 0 ? (float)$sl->v_dp : (float)($sl->v_default_cost ?? 0);
+                $line_cogs += ($eff_qty * $unit_cost);
+            }
+            $buckets[$cid]['estimated_cogs'] += $line_cogs;
+        }
+
+        // Assemble standardized result rows
+        $results = [];
+        foreach ($buckets as $cid => $b) {
+            $sells = round($b['total_sells'], 2);
+            $subsidy = round($b['company_subsidies'], 2);
+            $dealer_disc = round($b['dealer_discount'], 2);
+            $cogs = round($b['estimated_cogs'], 2);
+
+            // Authoritative Dealership Profit Equation:
+            // Net Invoiced (Excl. Damage) = Gross Sales - Dealer Discount - Company Subsidy
+            // Realized Revenue = Net Invoiced + Company Subsidy = Gross Sales - Dealer Discount
+            // Base Trading Profit (Before Subsidy) = Net Invoiced - Delivered COGS
+            // Realized Gross Profit (Incl. Subsidy) = Realized Revenue - Delivered COGS = Base Trading Profit + Company Subsidy
+            $net_invoiced = max(0, $sells - $dealer_disc - $subsidy);
+            $realized_revenue = max(0, $sells - $dealer_disc);
+            $base_trading_profit = $net_invoiced - $cogs;
+            $realized_gross_profit = $realized_revenue - $cogs;
+            $margin_pct = $realized_revenue > 0 ? ($realized_gross_profit / $realized_revenue) * 100 : 0.0;
+
+            $results[$cid] = [
+                'id' => $b['id'],
+                'company' => $b['company'],
+                'code' => $b['code'],
+                'total_sells' => $sells,
+                'net_invoiced_sales' => $net_invoiced,
+                'company_subsidies' => $subsidy,
+                'dealer_discount' => $dealer_disc,
+                'estimated_cogs' => $cogs,
+                'realized_revenue' => $realized_revenue,
+                'base_trading_profit' => $base_trading_profit,
+                'gross_profit' => $realized_gross_profit,
+                'net_realized_profit' => $realized_gross_profit,
+                'margin_pct' => round($margin_pct, 2),
+                'total_invoices' => count($b['invoice_ids']),
+            ];
+        }
+
+        return $results;
     }
 
     public function getGrossProfit($business_id, $start_date = null, $end_date = null, $location_id = null, $user_id = null, $permitted_locations = null)
@@ -6552,12 +6782,15 @@ class TransactionUtil extends Util
         $realized_cogs = floatval($cogs_res['cogs']);
         
         // Gross Profit = Base Sales Profit Before Company Trade Discount Recovery (Trading Sales Excl. Damage - Delivered COGS)
+        // Realized Gross Profit = Realized Revenue (Incl. Company Subsidy) - Delivered COGS = Gross Profit + Company Subsidy
         $gross_profit = $trading_sales - $realized_cogs;
-        $expected_gross_profit = $gross_profit;
-        $margin_pct = $trading_sales > 0 ? ($gross_profit / $trading_sales) * 100 : 0;
+        $realized_gross_profit = $realized_revenue - $realized_cogs;
+        $expected_gross_profit = $realized_gross_profit;
+        $margin_pct = $realized_revenue > 0 ? ($realized_gross_profit / $realized_revenue) * 100 : 0;
         $expected_margin_pct = $margin_pct;
 
         $data['gross_profit'] = $gross_profit;
+        $data['realized_gross_profit'] = $realized_gross_profit;
         $data['realized_cogs'] = $realized_cogs;
         $data['expected_gross_profit'] = $expected_gross_profit;
         $data['margin_pct'] = $margin_pct;

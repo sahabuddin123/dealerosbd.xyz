@@ -416,6 +416,28 @@ class SellPosController extends Controller
                     }
                 }
 
+                // P0 Guard: Block billed sale lines (quantity > 0) with 0 or negative unit price
+                // (Pure complimentary promo rows with quantity == 0 && free_quantity > 0 are permitted)
+                foreach ($input['products'] as $p_line) {
+                    $qty_check = isset($p_line['quantity']) ? (float) $this->productUtil->num_uf($p_line['quantity']) : 0.0;
+                    if ($qty_check > 0) {
+                        $price_raw = $p_line['unit_price_inc_tax'] ?? ($p_line['unit_price'] ?? 0);
+                        $price_check = (float) $this->productUtil->num_uf($price_raw);
+                        if ($price_check <= 0) {
+                            $prod_label = !empty($p_line['product_name']) ? $p_line['product_name'] : ('Product #' . ($p_line['product_id'] ?? ''));
+                            $output = [
+                                'success' => 0,
+                                'msg' => "Zero or negative selling price is not allowed for billed item: {$prod_label}. Use Free Qty for complimentary items.",
+                            ];
+                            if (!$is_direct_sale) {
+                                return $output;
+                            } else {
+                                return redirect()->back()->with('status', $output);
+                            }
+                        }
+                    }
+                }
+
                 $business_id = $request->session()->get('user.business_id');
 
                 //Check if subscribed or not, then check for users quota
@@ -1305,6 +1327,28 @@ class SellPosController extends Controller
                     }
                 }
 
+                // P0 Guard: Block billed sale lines (quantity > 0) with 0 or negative unit price
+                // (Pure complimentary promo rows with quantity == 0 && free_quantity > 0 are permitted)
+                foreach ($input['products'] as $p_line) {
+                    $qty_check = isset($p_line['quantity']) ? (float) $this->productUtil->num_uf($p_line['quantity']) : 0.0;
+                    if ($qty_check > 0) {
+                        $price_raw = $p_line['unit_price_inc_tax'] ?? ($p_line['unit_price'] ?? 0);
+                        $price_check = (float) $this->productUtil->num_uf($price_raw);
+                        if ($price_check <= 0) {
+                            $prod_label = !empty($p_line['product_name']) ? $p_line['product_name'] : ('Product #' . ($p_line['product_id'] ?? ''));
+                            $output = [
+                                'success' => 0,
+                                'msg' => "Zero or negative selling price is not allowed for billed item: {$prod_label}. Use Free Qty for complimentary items.",
+                            ];
+                            if (!$is_direct_sale) {
+                                return $output;
+                            } else {
+                                return redirect()->back()->with('status', $output);
+                            }
+                        }
+                    }
+                }
+
                 $sales_order_ids = $transaction_before->sales_order_ids ?? [];
 
                 //Add change return
@@ -2130,6 +2174,13 @@ class SellPosController extends Controller
                 $query->where('p.company_id', $filter_id);
             }
 
+            // Only load in-stock products into POS sheet (skip 0 or negative stock for stock-managed items)
+            $query->where(function ($q) {
+                $q->where('p.enable_stock', 0)
+                    ->orWhere('p.type', 'combo')
+                    ->orWhere('vld.qty_available', '>', 0);
+            });
+
             $products = $query->select(
                 DB::raw("IF(pv.is_dummy = 0, CONCAT(p.name, ' (', pv.name, ':', variations.name, ')'), p.name) AS product_name"),
                 'p.id as product_id',
@@ -2178,7 +2229,7 @@ class SellPosController extends Controller
                     'skipped' => 0,
                     'next_row_count' => $row_count,
                     'label' => $filter_label,
-                    'msg' => "No active products found for {$filter_label}.",
+                    'msg' => "No in-stock products found for {$filter_label}.",
                 ]);
             }
 
@@ -2246,20 +2297,24 @@ class SellPosController extends Controller
                     continue;
                 }
 
+                $product->qty_available = (float) ($product->qty_available ?? 0);
+                if ($product->product_type == 'combo' && !empty($product->combo_variations)) {
+                    $product->qty_available = (float) $this->productUtil->calculateComboQuantity($location_id, $product->combo_variations);
+                    $product->combo_products = $this->productUtil->calculateComboDetails($location_id, $product->combo_variations);
+                }
+
+                // Never load out-of-stock products into the POS sheet
+                if ((int) $product->enable_stock === 1 && $product->qty_available <= 0) {
+                    continue;
+                }
+
                 $row_count++;
                 $product->media = $media_by_variation->get($product->variation_id, collect());
                 $product->quantity_ordered = 0;
                 $product->free_quantity = 0;
                 $product->return_quantity = 0;
                 $product->secondary_unit_quantity = 0;
-                $product->qty_available = (float) ($product->qty_available ?? 0);
                 $product->formatted_qty_available = $this->productUtil->num_f($product->qty_available, false, null, true);
-
-                if ($product->product_type == 'combo' && !empty($product->combo_variations)) {
-                    $product->qty_available = $this->productUtil->calculateComboQuantity($location_id, $product->combo_variations);
-                    $product->formatted_qty_available = $this->productUtil->num_f($product->qty_available, false, null, true);
-                    $product->combo_products = $this->productUtil->calculateComboDetails($location_id, $product->combo_variations);
-                }
 
                 // Customer group percentage adjustment
                 if ($cg_percent != 0) {
@@ -2335,10 +2390,13 @@ class SellPosController extends Controller
                 'success' => true,
                 'html' => $html,
                 'count' => $added_count,
-                'total_found' => $total_found,
+                'total_found' => $added_count + $skipped_count,
                 'skipped' => $skipped_count,
                 'next_row_count' => $row_count,
                 'label' => $filter_label,
+                'msg' => $added_count === 0 && $skipped_count === 0
+                    ? "No in-stock products found for {$filter_label}."
+                    : null,
             ]);
         } catch (\Exception $e) {
             \Log::emergency('File:' . $e->getFile() . ' Line:' . $e->getLine() . ' Message:' . $e->getMessage());

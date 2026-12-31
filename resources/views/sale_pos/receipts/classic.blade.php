@@ -71,14 +71,29 @@
     @media print {
         @page {
             size: A4 portrait;
-            margin: 10mm 12mm 12mm 12mm;
+            margin: 8mm 10mm 8mm 10mm;
         }
-        body {
+        html,
+        html:has(body:not(.pos-body)),
+        body,
+        body:not(.pos-body),
+        body.pos-body,
+        #receipt_section,
+        .print_section {
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
             background: #ffffff !important;
-            color: #0f172a !important;
+            background-color: #ffffff !important;
+            background-image: none !important;
+            color: #000000 !important;
             font-size: 11px !important;
+        }
+        .dealer-invoice-wrapper,
+        .dealer-invoice-wrapper * {
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            background-image: none !important;
+            color: #000000 !important;
         }
         .dealer-invoice-wrapper {
             width: 100% !important;
@@ -108,57 +123,57 @@
 
     .dealer-invoice-wrapper {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-        color: #1e293b;
-        background: #ffffff;
+        color: #000000;
+        background: #ffffff !important;
         font-size: 11.5px;
-        line-height: 1.4;
+        line-height: 1.35;
         max-width: 820px;
         margin: 0 auto;
-        padding: 24px;
+        padding: 18px 20px;
         box-sizing: border-box;
+        font-variant-numeric: tabular-nums;
     }
 
-    /* 1. Compact Store Header */
+    /* 1. Compact Store Header (Pure B&W) */
     .dealer-store-header {
         text-align: center;
-        padding-bottom: 10px;
-        margin-bottom: 10px;
-        border-bottom: 2px solid #0e2a5c;
+        padding-bottom: 8px;
+        margin-bottom: 8px;
+        border-bottom: 2px solid #000000;
+        background: #ffffff;
     }
 
     .dealer-brand-name {
-        font-size: 21px;
+        font-size: 20px;
         font-weight: 800;
-        color: #0e2a5c;
-        letter-spacing: -0.3px;
-        margin: 0 0 3px 0;
+        color: #000000;
+        margin: 0 0 2px 0;
         line-height: 1.15;
     }
 
     .dealer-brand-address {
-        font-size: 11.5px;
-        color: #334155;
+        font-size: 11px;
+        color: #000000;
         margin-bottom: 2px;
-        line-height: 1.35;
+        line-height: 1.3;
     }
 
     .dealer-brand-mobile {
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 700;
-        color: #0f172a;
+        color: #000000;
     }
 
-    /* 2. Compact DSR & Invoice Meta Strip */
+    /* 2. Compact DSR & Invoice Meta Strip (Pure B&W) */
     .dealer-compact-meta {
         display: flex;
         justify-content: space-between;
         align-items: flex-start;
         gap: 16px;
-        background: #f8fafc;
-        border: 1px solid #cbd5e1;
-        border-radius: 6px;
-        padding: 9px 14px;
-        margin-bottom: 14px;
+        background: #ffffff;
+        border: 1px solid #000000;
+        padding: 7px 12px;
+        margin-bottom: 10px;
     }
 
     .dealer-compact-col {
@@ -170,258 +185,142 @@
     }
 
     .dealer-compact-row {
-        font-size: 12px;
-        line-height: 1.55;
-        color: #0f172a;
+        font-size: 11.5px;
+        line-height: 1.5;
+        color: #000000;
     }
 
     .dealer-compact-label {
-        color: #475569;
+        color: #000000;
         font-weight: 600;
         margin-right: 4px;
     }
 
     .dealer-compact-val {
-        color: #0f172a;
+        color: #000000;
         font-weight: 800;
     }
 
-    /* 3. Product Table */
+    /* 3. Product Table (Pure B&W) */
     .dealer-table {
         width: 100%;
         border-collapse: collapse;
-        margin-bottom: 16px;
-        font-size: 11.5px;
+        margin-bottom: 10px;
+        font-size: 11px;
+        background: #ffffff;
     }
 
     .dealer-table thead tr {
-        background: #0e2a5c;
-        color: #ffffff;
+        background: #ffffff;
+        color: #000000;
     }
 
     .dealer-table thead th {
-        padding: 8px 6px;
-        font-weight: 700;
+        padding: 6px 6px;
+        font-weight: 800;
         font-size: 10.5px;
-        letter-spacing: 0.3px;
-        border: 1px solid #0e2a5c;
+        border: 1px solid #000000;
+        border-bottom: 2px solid #000000;
         text-transform: uppercase;
+        color: #000000;
+        background: #ffffff;
     }
 
     .dealer-table tbody tr {
-        border-bottom: 1px solid #e2e8f0;
-    }
-
-    .dealer-table tbody tr:nth-child(even) {
-        background: #f8fafc;
+        border-bottom: 1px solid #000000;
+        background: #ffffff !important;
     }
 
     .dealer-table tbody td {
-        padding: 7px 6px;
-        border-left: 1px solid #e2e8f0;
-        border-right: 1px solid #e2e8f0;
+        padding: 5px 6px;
+        border: 1px solid #000000;
         vertical-align: middle;
+        color: #000000;
+        background: #ffffff;
     }
 
     .dealer-product-title {
         font-weight: 700;
-        color: #0f172a;
-        line-height: 1.25;
+        color: #000000;
+        line-height: 1.2;
     }
 
     .dealer-product-sku {
-        font-size: 10px;
-        color: #64748b;
-        font-weight: 600;
-        margin-top: 2px;
+        font-size: 9.5px;
+        color: #000000;
+        font-weight: 500;
+        margin-top: 1px;
     }
 
     .dealer-pack-sub {
-        font-size: 10px;
-        color: #64748b;
+        font-size: 9.5px;
+        color: #000000;
     }
 
-    .qty-return {
-        color: #dc2626;
-        font-weight: 700;
-    }
-
+    .qty-return,
     .qty-sold {
-        color: #16a34a;
-        font-weight: 800;
+        color: #000000;
+        font-weight: 700;
     }
 
     .dealer-table-total-row {
-        background: #f1f5f9 !important;
+        background: #ffffff !important;
         font-weight: 800;
-        color: #0f172a;
-        border-top: 2px solid #cbd5e1 !important;
-        border-bottom: 2px solid #cbd5e1 !important;
+        color: #000000;
+        border-top: 2px solid #000000 !important;
+        border-bottom: 2px solid #000000 !important;
     }
 
     .dealer-table-total-row td {
-        padding: 8px 6px;
-    }
-
-    /* 4. Bottom Grid (Left: Summaries, Right: Order Summary) */
-    .dealer-bottom-grid {
-        display: flex;
-        gap: 16px;
-        align-items: flex-start;
-        margin-bottom: 20px;
-    }
-
-    .dealer-bottom-left {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-
-    .dealer-bottom-right {
-        flex: 1;
-    }
-
-    .dealer-summary-box {
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        overflow: hidden;
-    }
-
-    .dealer-summary-header {
-        background: #e2e8f0;
-        color: #0e2a5c;
-        font-size: 11px;
+        padding: 6px 6px;
         font-weight: 800;
-        letter-spacing: 0.8px;
-        text-transform: uppercase;
-        padding: 6px 12px;
+        color: #000000;
     }
 
-    .dealer-summary-body {
-        padding: 8px 12px;
-    }
-
-    .dealer-summary-table {
+    /* 4. Balanced 2-Column Side-by-Side Summary (Left + Right — Zero Wasted Space) */
+    .dealer-summary-grid-table {
         width: 100%;
-        font-size: 11.5px;
         border-collapse: collapse;
+        border: 1px solid #000000;
+        background: #ffffff;
+        table-layout: fixed;
+        page-break-inside: avoid;
     }
 
-    .dealer-summary-table td {
-        padding: 3.5px 0;
+    .dealer-summary-grid-table > tbody > tr > td {
+        width: 50%;
+        vertical-align: top;
+        padding: 0;
+        border: 1px solid #000000;
+        background: #ffffff;
     }
 
-    .dealer-divider-dashed {
-        height: 1px;
-        border-top: 1px dashed #cbd5e1;
-        margin: 5px 0;
+    .dealer-summary-inner {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+        background: #ffffff;
     }
 
-    .deduction-label {
-        color: #475569;
+    .dealer-summary-inner td {
+        padding: 5px 10px;
+        border-bottom: 1px solid #d4d4d4;
+        color: #000000;
+        background: #ffffff;
     }
 
-    .deduction-active {
-        color: #dc2626;
-        font-weight: 700;
+    .dealer-summary-inner tr:last-child td {
+        border-bottom: none;
     }
 
-    .deduction-zero {
-        color: #64748b;
-    }
-
-    /* Total Payable Navy Banner */
-    .dealer-payable-banner {
-        background: #0e2a5c;
-        color: #ffffff;
-        padding: 10px 14px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        border-radius: 4px;
-        margin: 8px 0 6px 0;
-    }
-
-    .dealer-payable-title {
-        font-size: 12.5px;
+    .dealer-summary-inner tr.dealer-payable-row td {
+        border-top: 1.5px solid #000000;
+        border-bottom: 1.5px solid #000000;
+        padding: 6px 10px;
+        font-size: 13px;
         font-weight: 900;
-        letter-spacing: 0.8px;
-        text-transform: uppercase;
-    }
-
-    .dealer-payable-val {
-        font-size: 18px;
-        font-weight: 900;
-        letter-spacing: -0.3px;
-    }
-
-    .paid-highlight {
-        color: #16a34a;
-        font-weight: 800;
-    }
-
-    .due-highlight {
-        color: #dc2626;
-        font-weight: 800;
-    }
-
-    /* 5. Footer Section */
-    .dealer-footer-grid {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-end;
-        border-top: 1px solid #e2e8f0;
-        padding-top: 18px;
-        margin-top: 12px;
-        font-size: 11px;
-    }
-
-    .dealer-footer-col {
-        flex: 1;
-    }
-
-    .dealer-footer-left {
-        text-align: left;
-    }
-
-    .dealer-footer-center {
-        text-align: center;
-        color: #64748b;
-        line-height: 1.35;
-    }
-
-    .dealer-footer-right {
-        text-align: right;
-    }
-
-    .signature-line-box {
-        display: inline-block;
-        min-width: 150px;
-    }
-
-    .signature-line {
-        border-top: 1px solid #94a3b8;
-        margin-top: 36px;
-        margin-bottom: 4px;
-    }
-
-    .signature-label {
-        font-size: 10.5px;
-        font-weight: 700;
-        color: #475569;
-        text-transform: uppercase;
-    }
-
-    .signature-name {
-        font-size: 11px;
-        font-weight: 600;
-        color: #0f172a;
-    }
-
-    .barcode-wrap {
-        margin-top: 4px;
+        color: #000000;
+        background: #ffffff;
     }
 
     .text-right {
@@ -511,7 +410,7 @@
                         $base_pack = !empty($line['base_unit_multiplier']) && $line['base_unit_multiplier'] > 1 ? '(' . number_format($line['base_unit_multiplier'], 0) . ' ' . ($line['base_unit_name'] ?? 'pcs') . ')' : '';
                     @endphp
                     <tr>
-                        <td style="text-align: center; color: #64748b; font-weight: 600;">{{ $index + 1 }}</td>
+                        <td style="text-align: center; font-weight: 600;">{{ $index + 1 }}</td>
                         <td>
                             <div class="dealer-product-title">{{ $line['name'] ?? 'Product' }}</div>
                             @if(!empty($line['sub_sku']))
@@ -528,139 +427,45 @@
                         <td style="text-align: right;" class="qty-return">{{ number_format($ret_num, 2) }}</td>
                         <td style="text-align: right;" class="qty-sold">{{ number_format($sold_num, 2) }}</td>
                         @if($total_free_qty > 0)
-                            <td style="text-align: right; color: {{ $free_num > 0 ? '#059669' : '#94a3b8' }}; font-weight: {{ $free_num > 0 ? '800' : '500' }};">
+                            <td style="text-align: right; font-weight: {{ $free_num > 0 ? '800' : '500' }};">
                                 {{ $free_num > 0 ? '+' . number_format($free_num, 2) : '0.00' }}
                             </td>
                         @endif
                         <td style="text-align: right;">{{ number_format($unit_pr, 2) }}</td>
-                        <td style="text-align: right; font-weight: 800; color: #0f172a;">{{ number_format($line_total_exact, 2) }}</td>
+                        <td style="text-align: right; font-weight: 800;">{{ number_format($line_total_exact, 2) }}</td>
                     </tr>
                 @endforeach
             @else
                 <tr>
-                    <td colspan="{{ $total_free_qty > 0 ? 9 : 8 }}" style="text-align: center; padding: 14px; color: #64748b;">No products in this invoice</td>
+                    <td colspan="{{ $total_free_qty > 0 ? 9 : 8 }}" style="text-align: center; padding: 12px;">No products in this invoice</td>
                 </tr>
             @endif
 
             <!-- TOTAL ROW -->
             <tr class="dealer-table-total-row">
-                <td colspan="3" style="text-align: left; padding-left: 12px; letter-spacing: 0.5px;">TOTAL</td>
+                <td colspan="3" style="text-align: left; padding-left: 10px;">TOTAL</td>
                 <td style="text-align: right;">{{ number_format($total_qty, 2) }}</td>
-                <td style="text-align: right;" class="qty-return">{{ number_format($total_ret_qty, 2) }}</td>
-                <td style="text-align: right;" class="qty-sold">{{ number_format($total_sold_qty, 2) }}</td>
+                <td style="text-align: right;">{{ number_format($total_ret_qty, 2) }}</td>
+                <td style="text-align: right;">{{ number_format($total_sold_qty, 2) }}</td>
                 @if($total_free_qty > 0)
-                    <td style="text-align: right; color: #059669; font-weight: 800;">+{{ number_format($total_free_qty, 2) }}</td>
+                    <td style="text-align: right;">+{{ number_format($total_free_qty, 2) }}</td>
                 @endif
                 <td></td>
-                <td style="text-align: right; font-size: 12px; font-weight: 900;">{{ number_format($gross_subtotal, 2) }}</td>
+                <td style="text-align: right; font-size: 11.5px; font-weight: 900;">{{ number_format($gross_subtotal, 2) }}</td>
             </tr>
         </tbody>
     </table>
 
-    <!-- ==================== 4. SUMMARIES & ORDER SUMMARY ==================== -->
-    <div class="dealer-bottom-grid">
-        <!-- LEFT COLUMN: Product Summary + Payment Details -->
-        <div class="dealer-bottom-left">
-            <!-- Product Summary -->
-            <div class="dealer-summary-box">
-                <div class="dealer-summary-header">PRODUCT SUMMARY</div>
-                <div class="dealer-summary-body">
-                    <table class="dealer-summary-table">
+    <!-- ==================== 4. BALANCED 2-COLUMN B&W SUMMARY (LEFT + RIGHT) ==================== -->
+    <table class="dealer-summary-grid-table">
+        <tbody>
+            <tr>
+                <!-- LEFT HALF: Discounts, Damage & Additional Amount -->
+                <td>
+                    <table class="dealer-summary-inner">
                         <tr>
-                            <td style="color: #475569; font-weight: 600;">Total Product Quantity</td>
-                            <td class="text-right" style="font-weight: 700; color: #0f172a;">{{ number_format($total_qty, 2) }}</td>
-                        </tr>
-                        <tr>
-                            <td style="color: #475569; font-weight: 600;">Total Return Quantity</td>
-                            <td class="text-right qty-return">{{ number_format($total_ret_qty, 2) }}</td>
-                        </tr>
-                        <tr>
-                            <td style="color: #475569; font-weight: 600;">Total Sold Quantity</td>
-                            <td class="text-right qty-sold">{{ number_format($total_sold_qty, 2) }}</td>
-                        </tr>
-                        @if($total_free_qty > 0)
-                        <tr>
-                            <td style="color: #059669; font-weight: 700;">Total Free Quantity (Bonus)</td>
-                            <td class="text-right" style="color: #059669; font-weight: 800;">+{{ number_format($total_free_qty, 2) }}</td>
-                        </tr>
-                        @endif
-                        <tr>
-                            <td colspan="2"><div class="dealer-divider-dashed"></div></td>
-                        </tr>
-                        <tr>
-                            <td style="color: #0e2a5c; font-weight: 800;">Gross Product Subtotal</td>
-                            <td class="text-right" style="font-weight: 900; color: #0e2a5c;">{{ $currency_symbol }} {{ number_format($gross_subtotal, 2) }}</td>
-                        </tr>
-                    </table>
-                </div>
-            </div>
-
-            <!-- Payment Details -->
-            <div class="dealer-summary-box">
-                <div class="dealer-summary-header">PAYMENT DETAILS</div>
-                <div class="dealer-summary-body">
-                    <table class="dealer-summary-table">
-                        @if(!empty($receipt_details->payments))
-                            @foreach($receipt_details->payments as $payment)
-                                <tr>
-                                    <td style="color: #475569; font-weight: 600;">{{ $payment['method'] ?? 'Payment' }}</td>
-                                    <td class="text-right" style="font-weight: 700; color: #0f172a;">{{ $payment['amount'] ?? '0.00' }}</td>
-                                </tr>
-                            @endforeach
-                        @else
-                            <tr>
-                                <td style="color: #475569; font-weight: 600;">Cash</td>
-                                <td class="text-right" style="font-weight: 700; color: #0f172a;">{{ $currency_symbol }} {{ number_format($total_paid, 2) }}</td>
-                            </tr>
-                        @endif
-
-                        <tr>
-                            <td colspan="2"><div class="dealer-divider-dashed"></div></td>
-                        </tr>
-                        <tr>
-                            <td style="color: #16a34a; font-weight: 800;">Total Paid</td>
-                            <td class="text-right paid-highlight">{{ $currency_symbol }} {{ number_format($total_paid, 2) }}</td>
-                        </tr>
-                        <tr>
-                            <td style="color: #dc2626; font-weight: 800;">Due Amount</td>
-                            <td class="text-right due-highlight">{{ $currency_symbol }} {{ number_format($due_amount, 2) }}</td>
-                        </tr>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- RIGHT COLUMN: ORDER SUMMARY -->
-        <div class="dealer-bottom-right">
-            <div class="dealer-summary-box">
-                <div class="dealer-summary-header">ORDER SUMMARY</div>
-                <div class="dealer-summary-body">
-                    <table class="dealer-summary-table">
-                        <tr>
-                            <td style="color: #334155; font-weight: 600;">Gross Product Subtotal</td>
-                            <td class="text-right" style="font-weight: 800; color: #0f172a;">{{ $currency_symbol }} {{ number_format($gross_subtotal, 2) }}</td>
-                        </tr>
-                        <tr>
-                            <td style="color: #475569;">(+) Shipping Charge</td>
-                            <td class="text-right" style="color: {{ $shipping > 0 ? '#0f172a' : '#64748b' }};">{{ $currency_symbol }} {{ number_format($shipping, 2) }}</td>
-                        </tr>
-                        <tr>
-                            <td style="color: #475569;">(+) Order Tax</td>
-                            <td class="text-right" style="color: {{ $tax > 0 ? '#0f172a' : '#64748b' }};">{{ $currency_symbol }} {{ number_format($tax, 2) }}</td>
-                        </tr>
-
-                        <tr>
-                            <td colspan="2"><div class="dealer-divider-dashed"></div></td>
-                        </tr>
-
-                        <tr>
-                            <td style="font-weight: 800; color: #0f172a;">Subtotal</td>
-                            <td class="text-right" style="font-weight: 900; color: #0f172a;">{{ $currency_symbol }} {{ number_format($subtotal, 2) }}</td>
-                        </tr>
-
-                        <tr>
-                            <td class="deduction-label">(-) Dealer Discount</td>
-                            <td class="text-right {{ $dealer_disc > 0 ? 'deduction-active' : 'deduction-zero' }}">
+                            <td style="font-weight: 600;">(-) Dealer Discount</td>
+                            <td class="text-right" style="font-weight: {{ $dealer_disc > 0 ? '800' : '600' }};">
                                 @if($dealer_disc > 0)
                                     -{{ $currency_symbol }} {{ number_format($dealer_disc, 2) }}
                                 @else
@@ -668,10 +473,9 @@
                                 @endif
                             </td>
                         </tr>
-
                         <tr>
-                            <td class="deduction-label">(-) Company Discount</td>
-                            <td class="text-right {{ $co_disc > 0 ? 'deduction-active' : 'deduction-zero' }}">
+                            <td style="font-weight: 600;">(-) Company Discount</td>
+                            <td class="text-right" style="font-weight: {{ $co_disc > 0 ? '800' : '600' }};">
                                 @if($co_disc > 0)
                                     -{{ $currency_symbol }} {{ number_format($co_disc, 2) }}
                                 @else
@@ -679,10 +483,9 @@
                                 @endif
                             </td>
                         </tr>
-
                         <tr>
-                            <td class="deduction-label">(-) Damage Amount</td>
-                            <td class="text-right {{ $damage_amt > 0 ? 'deduction-active' : 'deduction-zero' }}">
+                            <td style="font-weight: 600;">(-) Damage Amount</td>
+                            <td class="text-right" style="font-weight: {{ $damage_amt > 0 ? '800' : '600' }};">
                                 @if($damage_amt > 0)
                                     -{{ $currency_symbol }} {{ number_format($damage_amt, 2) }}
                                 @else
@@ -690,74 +493,46 @@
                                 @endif
                             </td>
                         </tr>
-
-                        @if($additional_income > 0)
                         <tr>
-                            <td style="color: #059669; font-weight: 700;">
-                                (+) Additional Income
-                                @if(!empty($additional_income_note))
-                                    <span style="font-size: 10px; color: #64748b; font-weight: 500;">({{ $additional_income_note }})</span>
+                            <td style="font-weight: 600;">
+                                (+) Additional Amount
+                                @if($additional_income > 0 && !empty($additional_income_note))
+                                    <span style="font-size: 9.5px; font-weight: 500;">({{ $additional_income_note }})</span>
                                 @endif
                             </td>
-                            <td class="text-right" style="color: #059669; font-weight: 800;">
-                                +{{ $currency_symbol }} {{ number_format($additional_income, 2) }}
+                            <td class="text-right" style="font-weight: {{ $additional_income > 0 ? '800' : '600' }};">
+                                @if($additional_income > 0)
+                                    +{{ $currency_symbol }} {{ number_format($additional_income, 2) }}
+                                @else
+                                    {{ $currency_symbol }} 0.00
+                                @endif
                             </td>
                         </tr>
-                        @endif
                     </table>
+                </td>
 
-                    <!-- Prominent Total Payable Banner -->
-                    <div class="dealer-payable-banner">
-                        <span class="dealer-payable-title">TOTAL PAYABLE</span>
-                        <span class="dealer-payable-val">{{ $currency_symbol }} {{ number_format($final_payable, 2) }}</span>
-                    </div>
-
-                    <!-- Settlement Breakdown below Total Payable -->
-                    <table class="dealer-summary-table" style="margin-top: 4px;">
+                <!-- RIGHT HALF: Subtotal, Total Payable, Paid & Due -->
+                <td>
+                    <table class="dealer-summary-inner">
                         <tr>
-                            <td style="color: #16a34a; font-weight: 700;">Paid Amount</td>
-                            <td class="text-right paid-highlight">{{ $currency_symbol }} {{ number_format($total_paid, 2) }}</td>
+                            <td style="font-weight: 700;">Subtotal</td>
+                            <td class="text-right" style="font-weight: 800;">{{ $currency_symbol }} {{ number_format($subtotal, 2) }}</td>
+                        </tr>
+                        <tr class="dealer-payable-row">
+                            <td>TOTAL PAYABLE</td>
+                            <td class="text-right">{{ $currency_symbol }} {{ number_format($final_payable, 2) }}</td>
                         </tr>
                         <tr>
-                            <td style="color: #dc2626; font-weight: 700;">Due Amount</td>
-                            <td class="text-right due-highlight">{{ $currency_symbol }} {{ number_format($due_amount, 2) }}</td>
+                            <td style="font-weight: 700;">Paid Amount</td>
+                            <td class="text-right" style="font-weight: 800;">{{ $currency_symbol }} {{ number_format($total_paid, 2) }}</td>
+                        </tr>
+                        <tr>
+                            <td style="font-weight: 700;">Due Amount</td>
+                            <td class="text-right" style="font-weight: 800;">{{ $currency_symbol }} {{ number_format($due_amount, 2) }}</td>
                         </tr>
                     </table>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- ==================== 5. FOOTER ==================== -->
-    <div class="dealer-footer-grid">
-        <!-- Left: Prepared By / Authorized Signature -->
-        <div class="dealer-footer-col dealer-footer-left">
-            <div class="signature-line-box">
-                <div class="signature-name">{{ $prepared_by_name }}</div>
-                <div class="signature-line"></div>
-                <div class="signature-label">Authorized Signature</div>
-            </div>
-        </div>
-
-        <!-- Center: Thank You Note & Barcode -->
-        <div class="dealer-footer-col dealer-footer-center">
-            <div>Thank you for your business!</div>
-            <div>Please come again.</div>
-            <div style="font-size: 10px; color: #94a3b8; margin-top: 2px;">This is a computer generated invoice.</div>
-            <div class="barcode-wrap">
-                @if(!empty($receipt_details->barcode))
-                    <img src="data:image/png;base64,{{ DNS1D::getBarcodePNG($receipt_details->invoice_no, 'C128', 1, 22) }}" alt="barcode">
-                @endif
-                <div style="font-size: 10px; font-weight: 700; color: #475569;">{{ $invoice_no }}</div>
-            </div>
-        </div>
-
-        <!-- Right: Customer Signature -->
-        <div class="dealer-footer-col dealer-footer-right">
-            <div class="signature-line-box">
-                <div class="signature-line"></div>
-                <div class="signature-label">Customer Signature</div>
-            </div>
-        </div>
-    </div>
+                </td>
+            </tr>
+        </tbody>
+    </table>
 </div>

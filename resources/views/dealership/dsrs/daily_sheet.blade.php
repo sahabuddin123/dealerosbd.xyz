@@ -254,8 +254,14 @@
             <div style="font-size: 11px; font-weight: 800; color: #2563eb;">৳ {{ number_format($bank_mfs_collected, 2) }}</div>
         </div>
         <div class="dsr-print-summary-cell">
-            <div style="font-size: 8.5px; font-weight: 700; color: #64748b; text-transform: uppercase;">Outstanding Due</div>
-            <div style="font-size: 11.5px; font-weight: 900; color: {{ $total_due > 0 ? '#dc2626' : '#16a34a' }};">৳ {{ number_format($total_due, 2) }}</div>
+            <div style="font-size: 8.5px; font-weight: 700; color: #64748b; text-transform: uppercase;">{{ ($total_advance ?? 0) > 0 && $total_due <= 0 ? 'Advance / Over-Coll.' : 'Outstanding Due' }}</div>
+            <div style="font-size: 11.5px; font-weight: 900; color: {{ $total_due > 0 ? '#dc2626' : '#0d9488' }};">
+                @if(($total_advance ?? 0) > 0 && $total_due <= 0)
+                    ৳ {{ number_format($total_advance, 2) }}
+                @else
+                    ৳ {{ number_format($total_due, 2) }}
+                @endif
+            </div>
         </div>
     </div>
 
@@ -303,16 +309,28 @@
             </div>
         </div>
 
-        <!-- Net Outstanding Due -->
+        <!-- Net Outstanding Due / Advance Over-Collection -->
         <div class="col-lg-3 col-md-6 col-sm-6 col-xs-12">
-            <div class="info-box {{ $total_due > 0 ? 'bg-red' : 'bg-green' }}">
-                <span class="info-box-icon"><i class="fa fa-clock"></i></span>
+            <div class="info-box {{ $total_due > 0 ? 'bg-red' : (($total_advance ?? 0) > 0 ? 'bg-teal' : 'bg-green') }}">
+                <span class="info-box-icon"><i class="fa {{ ($total_advance ?? 0) > 0 && $total_due <= 0 ? 'fa-wallet' : 'fa-clock' }}"></i></span>
                 <div class="info-box-content">
-                    <span class="info-box-text">Net Outstanding Due</span>
-                    <span class="info-box-number"><span class="display_currency" data-currency_symbol="true">{{ $total_due }}</span></span>
-                    <span class="progress-description text-white" style="font-size: 11px;">
-                        Receivables to be recovered
-                    </span>
+                    @if(($total_advance ?? 0) > 0 && $total_due <= 0)
+                        <span class="info-box-text">Over-Collection (Advance)</span>
+                        <span class="info-box-number"><span class="display_currency" data-currency_symbol="true">{{ $total_advance }}</span></span>
+                        <span class="progress-description text-white" style="font-size: 11px;">
+                            Due: ৳ 0.00 | Extra collected as Advance
+                        </span>
+                    @else
+                        <span class="info-box-text">Net Outstanding Due</span>
+                        <span class="info-box-number"><span class="display_currency" data-currency_symbol="true">{{ $total_due }}</span></span>
+                        <span class="progress-description text-white" style="font-size: 11px;">
+                            @if(($total_advance ?? 0) > 0)
+                                Advance: ৳ {{ number_format($total_advance, 2) }}
+                            @else
+                                Receivables to be recovered
+                            @endif
+                        </span>
+                    @endif
                 </div>
             </div>
         </div>

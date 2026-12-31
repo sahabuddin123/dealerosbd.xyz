@@ -183,8 +183,10 @@
 
     <!-- Accounting Notice -->
     <div class="alert alert-info no-print" style="background-color: #eff6ff !important; border: 1px solid #93c5fd !important; color: #1e3a8a !important; padding: 10px 16px;">
-        <i class="fa fa-check-circle text-primary"></i> <strong>Dealership True Profit Architecture:</strong>
-        <strong>Company Trade Discounts</strong> are reimbursed by the Principal (Company Subsidies) and added back to realized revenue. <strong>Damage Amounts</strong> are excluded from Profit and added to <strong>Stock Value (By Purchase Price)</strong> as Stock Capital.
+        <i class="fa fa-check-circle text-primary"></i> <strong>Unified Dealership Profit Formula ({{ @format_date($start_date) }} ~ {{ @format_date($end_date) }}):</strong>
+        <strong>Realized Revenue</strong> = Gross Sales &minus; Dealer Discount (= Net Invoiced + Company Subsidy).
+        <strong>Realized Gross Profit</strong> = Realized Revenue &minus; Delivered COGS (= Base Gross Profit + Company Subsidy; matches Dashboard &amp; P&amp;L).
+        <strong>Damage Amounts</strong> go to Stock Value (By Purchase Price), excluded from Profit.
     </div>
 
     @php
@@ -200,7 +202,7 @@
             $tot_dealer_disc += $r['dealer_discount'];
             $tot_cogs += $r['estimated_cogs'];
             $tot_realized += $r['realized_revenue'];
-            $tot_profit += $r['gross_profit'];
+            $tot_profit += ($r['net_realized_profit'] ?? $r['gross_profit']);
         }
         $avg_margin_pct = $tot_realized > 0 ? ($tot_profit / $tot_realized) * 100 : 0;
     @endphp
@@ -224,7 +226,7 @@
             <div style="font-size: 11px; font-weight: 900; color: #16a34a; margin-top: 1px;">৳ {{ number_format($tot_realized, 2) }}</div>
         </div>
         <div class="profit-summary-cell">
-            <div style="font-size: 8px; color: #15803d; font-weight: 700; text-transform: uppercase;">True Gross Profit ({{ number_format($avg_margin_pct, 2) }}%)</div>
+            <div style="font-size: 8px; color: #15803d; font-weight: 700; text-transform: uppercase;">Realized Gross Profit ({{ number_format($avg_margin_pct, 2) }}%)</div>
             <div style="font-size: 11px; font-weight: 900; color: #15803d; margin-top: 1px;">৳ {{ number_format($tot_profit, 2) }}</div>
         </div>
     </div>
@@ -241,13 +243,14 @@
                         <th style="width: 10%; color: #dc2626;" class="text-right">Dealer Disc. (-)</th>
                         <th style="width: 12%;" class="text-right">Purchase Cost (DP) (-)</th>
                         <th style="width: 12%; color: #16a34a;" class="text-right">Realized Revenue (৳)</th>
-                        <th style="width: 12%; color: #15803d;" class="text-right">True Gross Profit (৳)</th>
+                        <th style="width: 12%; color: #15803d;" class="text-right">Realized Gross Profit (৳)</th>
                         <th style="width: 8%;" class="text-center">Margin (%)</th>
                         <th style="width: 6%;" class="text-center no-print">Action</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($report_data as $row)
+                        @php $row_profit = $row['net_realized_profit'] ?? $row['gross_profit']; @endphp
                         <tr>
                             <td><strong>{{ $row['company'] }}</strong></td>
                             <td class="text-center"><span class="label label-info" style="font-size: 10px;">{{ $row['code'] ?? 'N/A' }}</span></td>
@@ -256,11 +259,14 @@
                             <td class="text-right text-red font-bold">-<span class="display_currency" data-currency_symbol="true">{{ $row['dealer_discount'] }}</span></td>
                             <td class="text-right"><span class="display_currency" data-currency_symbol="true">{{ $row['estimated_cogs'] }}</span></td>
                             <td class="text-right font-bold text-primary"><span class="display_currency" data-currency_symbol="true">{{ $row['realized_revenue'] }}</span></td>
-                            <td class="text-right font-bold text-success" style="font-size: 11.5px;"><span class="display_currency" data-currency_symbol="true">{{ $row['gross_profit'] }}</span></td>
+                            <td class="text-right font-bold {{ $row_profit >= 0 ? 'text-success' : 'text-danger' }}" style="font-size: 11.5px;"><span class="display_currency" data-currency_symbol="true">{{ $row_profit }}</span></td>
                             <td class="text-center">
-                                <span class="label {{ $row['margin_pct'] >= 5 ? 'bg-green' : ($row['margin_pct'] >= 0 ? 'bg-yellow' : 'bg-red') }}" style="font-size: 10.5px; padding: 2px 5px;">
+                                <span class="label {{ $row['margin_pct'] >= 5 ? 'bg-green' : ($row['margin_pct'] >= 0 ? 'bg-yellow' : 'bg-red') }}" style="font-size: 10.5px; padding: 2px 5px;" @if($row['margin_pct'] < 0) title="Negative margin: Delivered purchase cost (DP) exceeded realized selling price (check Price Manager for DP > TP or unit-conversion anomalies)" @endif>
                                     {{ number_format($row['margin_pct'], 2) }}%
                                 </span>
+                                @if($row['margin_pct'] < 0)
+                                    <div style="font-size: 9px; color: #dc2626; margin-top: 2px;">DP &gt; Sell</div>
+                                @endif
                             </td>
                             <td class="text-center no-print">
                                 <a href="{{ action([\App\Http\Controllers\DealershipController::class, 'reportCompanyClaimsStatement'], ['company_id' => $row['id'] ?? $row['code'], 'start_date' => $start_date, 'end_date' => $end_date]) }}" class="btn btn-xs btn-primary" title="View Claims & Settlements">

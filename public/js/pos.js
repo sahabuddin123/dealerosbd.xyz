@@ -955,6 +955,28 @@ $(document).ready(function() {
                 return false;
             }
 
+            // P0 Guard: Block billed lines (quantity > 0) with 0 or negative selling price
+            var zeroPriceProduct = null;
+            $('table#pos_table tbody tr.product_row:not(.pos-row-zero)').each(function() {
+                var tr = $(this);
+                var qty = __read_number(tr.find('input.pos_quantity')) || 0;
+                if (qty > 0) {
+                    var priceInput = tr.find('input.pos_unit_price_inc_tax');
+                    if (!priceInput.length) {
+                        priceInput = tr.find('input.pos_unit_price');
+                    }
+                    var priceVal = __read_number(priceInput) || 0;
+                    if (priceVal <= 0) {
+                        zeroPriceProduct = tr.find('.product_name_text, .text-link').first().text().trim() || 'Selected item';
+                        return false;
+                    }
+                }
+            });
+            if (zeroPriceProduct !== null) {
+                toastr.error('Zero or negative selling price is not allowed for billed item: ' + zeroPriceProduct + '. Use Free Qty for complimentary items.');
+                return false;
+            }
+
             // var total_payble = __read_number($('input#final_total_input'));
             // var total_paying = __read_number($('input#total_paying_input'));
             var cnf = true;
@@ -2255,7 +2277,12 @@ function posRestoreZeroQtyRows($disabledInputs) {
     }
 }
 
+var __posBulkLoadInFlight = false;
+
 function posLoadBulkProducts(selectedVal) {
+    if (__posBulkLoadInFlight) {
+        return;
+    }
     var parts = String(selectedVal || '').split(':');
     if (parts.length !== 2 || !parts[0] || !parts[1]) {
         return;
@@ -2288,6 +2315,7 @@ function posLoadBulkProducts(selectedVal) {
         price_group = $('#types_of_service_price_group').val();
     }
 
+    __posBulkLoadInFlight = true;
     var $btn = $('#pos_bulk_load_btn');
     var $sel = $('#pos_bulk_load_selector');
     var origBtnHtml = $btn.html();
@@ -2330,7 +2358,7 @@ function posLoadBulkProducts(selectedVal) {
                     }
 
                     if (typeof toastr !== 'undefined') {
-                        var msg = 'Loaded ' + result.count + ' products (' + result.label + ') with Qty = 0 & Free = 0.';
+                        var msg = 'Loaded ' + result.count + ' in-stock products (' + result.label + ') with Qty = 0 & Free = 0.';
                         if (result.skipped > 0) {
                             msg += ' (' + result.skipped + ' already in cart)';
                         }
@@ -2338,11 +2366,11 @@ function posLoadBulkProducts(selectedVal) {
                     }
                 } else if (result.total_found > 0 && result.skipped > 0) {
                     if (typeof toastr !== 'undefined') {
-                        toastr.info('All ' + result.total_found + ' products of ' + result.label + ' are already in POS.');
+                        toastr.info('All ' + result.total_found + ' in-stock products of ' + result.label + ' are already in POS.');
                     }
                 } else {
                     if (typeof toastr !== 'undefined') {
-                        toastr.warning(result.msg || 'No active products found.');
+                        toastr.warning(result.msg || 'No in-stock products found.');
                     }
                 }
 
@@ -2360,6 +2388,7 @@ function posLoadBulkProducts(selectedVal) {
             }
         },
         complete: function() {
+            __posBulkLoadInFlight = false;
             $btn.prop('disabled', false).html(origBtnHtml);
             $sel.prop('disabled', false);
         }
