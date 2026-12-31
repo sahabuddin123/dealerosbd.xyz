@@ -8,7 +8,9 @@ use App\Utils\BusinessUtil;
 use App\Utils\ModuleUtil;
 use Illuminate\Foundation\Auth\AuthenticatesUsers;
 use Illuminate\Http\Request;
+use App\Rules\CloudflareTurnstile;
 use App\Rules\ReCaptcha;
+use App\Utils\TurnstileHelper;
 
 
 class LoginController extends Controller
@@ -140,19 +142,22 @@ class LoginController extends Controller
 
     public function validateLogin(Request $request)
     {
-        if(config('constants.enable_recaptcha')){
-            $this->validate($request, [
-                $this->username() => 'required|string',
-                'password' => 'required|string',
-                'g-recaptcha-response' => ['required', new ReCaptcha]
-            ]);
-        }else{
-            $this->validate($request, [
-                $this->username() => 'required|string',
-                'password' => 'required|string',
-            ]);
+        $rules = [
+            $this->username() => 'required|string',
+            'password' => 'required|string',
+        ];
+
+        if (config('constants.enable_recaptcha')) {
+            $rules['g-recaptcha-response'] = ['required', new ReCaptcha];
         }
-       
+
+        if (TurnstileHelper::isEnabled()) {
+            $rules['cf-turnstile-response'] = ['required', new CloudflareTurnstile];
+        }
+
+        $this->validate($request, $rules, [
+            'cf-turnstile-response.required' => 'Please complete the Cloudflare security check.',
+        ]);
     }
 
 }

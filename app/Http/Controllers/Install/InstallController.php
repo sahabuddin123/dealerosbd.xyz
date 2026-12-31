@@ -40,8 +40,6 @@ class InstallController extends Controller
             include_once __DIR__.'/MacActivationKeyChecker.php';
             $this->macActivationKeyChecker = $mac_is_enabled;
         }
-
-        $this->installSettings();
     }
 
     /**
@@ -270,6 +268,9 @@ class InstallController extends Controller
 
     public function installAlternate(Request $request)
     {
+        // Prevent unauthenticated DB wipe once the application is installed
+        $this->isInstalled();
+
         try {
             $this->installSettings();
 
@@ -293,25 +294,33 @@ class InstallController extends Controller
 
     public function success()
     {
+        $this->isInstalled();
+
         return view('install.success');
     }
 
     public function updateConfirmation()
     {
+        if (! auth()->check() || ! auth()->user()->can('superadmin')) {
+            abort(404);
+        }
+
         $installUtil = new installUtil();
         $db_version = $installUtil->getSystemInfo('db_version');
 
         if (Comparator::greaterThan($this->appVersion, $db_version)) {
             return view('install.update_confirmation');
         } else {
-            // abort(404);
-            exit("<b> Update already done to Version <code>".$db_version."</code></b>");
+            abort(404);
         }
     }
 
     //Updating
     public function update(Request $request)
     {
+        if (! auth()->check() || ! auth()->user()->can('superadmin')) {
+            abort(404);
+        }
         //Check if db_version is same as app_verison then 404
         //If app_version > db_version - run update script.
         //Else there is some problem.

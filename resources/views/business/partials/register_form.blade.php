@@ -349,6 +349,17 @@
             </div>
         </div>
     @endif
+
+    @if(\App\Utils\TurnstileHelper::isEnabled() && !empty($is_register))
+        <div class="col-md-6">
+            <div class="form-group" style="margin-top: 8px;">
+                <div class="cf-turnstile" data-sitekey="{{ \App\Utils\TurnstileHelper::getSiteKey() }}" data-theme="light"></div>
+                @if ($errors->has('cf-turnstile-response'))
+                    <span class="text-danger" style="display: block; margin-top: 4px; font-size: 12px;">{{ $errors->first('cf-turnstile-response') }}</span>
+                @endif
+            </div>
+        </div>
+    @endif
 <div class="clearfix"></div>
 </fieldset>
 @if(config('constants.enable_recaptcha') && !empty($is_register))

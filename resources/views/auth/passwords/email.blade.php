@@ -35,6 +35,15 @@
                         </label>
                     </div>
 
+                    @if(\App\Utils\TurnstileHelper::isEnabled())
+                        <div class="form-group" style="margin-top: 8px; margin-bottom: 8px;">
+                            <div class="cf-turnstile" data-sitekey="{{ \App\Utils\TurnstileHelper::getSiteKey() }}" data-theme="light"></div>
+                            @if ($errors->has('cf-turnstile-response'))
+                                <span class="text-danger" style="display: block; margin-top: 4px; font-size: 12px;">{{ $errors->first('cf-turnstile-response') }}</span>
+                            @endif
+                        </div>
+                    @endif
+
                     <button type="submit" class="tw-bg-gradient-to-r tw-from-indigo-500 tw-to-blue-500 tw-h-12 tw-rounded-xl tw-text-sm md:tw-text-base tw-text-white tw-font-semibold tw-w-full tw-max-w-full mt-2 hover:tw-from-indigo-600 hover:tw-to-blue-600 focus:tw-outline-none focus:tw-ring-2 focus:tw-ring-blue-500 focus:tw-ring-offset-2 active:tw-from-indigo-700 active:tw-to-blue-700">
                         @lang('lang_v1.send_password_reset_link')
                     </button>

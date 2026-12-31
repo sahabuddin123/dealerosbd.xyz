@@ -231,10 +231,8 @@ class ModulesController extends Controller
             // Clear module assets cache when module is deleted
             Cache::forget('module_assets');
 
-            die("To delete the module delete this folder <br/>" . $path . '<br/> Go back after deleting');
-
-            $output = ['success' => true,
-                'msg' => __('lang_v1.success'),
+            $output = ['success' => false,
+                'msg' => 'To remove this module safely, please delete its directory from the Modules folder on the server.',
             ];
         } catch (\Exception $e) {
             $output = ['success' => false,
@@ -250,6 +248,10 @@ class ModulesController extends Controller
      */
     public function uploadModule(Request $request)
     {
+        if (! auth()->user()->can('manage_modules') || ! auth()->user()->can('superadmin')) {
+            abort(403, 'Unauthorized action.');
+        }
+
         $notAllowed = $this->moduleUtil->notAllowedInDemo();
         if (! empty($notAllowed)) {
             return $notAllowed;
@@ -265,19 +267,36 @@ class ModulesController extends Controller
             $module_name = Str::slug(str_replace('.zip', '', $module->getClientOriginalName()));
 
             //check if 'Modules' folder exist or not, if not exist create
-            $path = '../Modules';
+            $path = base_path('Modules');
             if (! is_dir($path)) {
                 mkdir($path, 0755, true);
             }
+            $realModulesPath = rtrim(realpath($path), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
 
-            //extract the zipped file in given path
+            //extract the zipped file in given path (with strict Zip Slip path traversal check)
             $zip = new ZipArchive();
-            if ($zip->open($module) === true) {
-                $zip->extractTo($path.'/');
+            if ($zip->open($module->getRealPath()) === true) {
+                for ($i = 0; $i < $zip->numFiles; $i++) {
+                    $entryName = str_replace('\\', '/', (string) $zip->getNameIndex($i));
+                    if (
+                        $entryName === ''
+                        || strpos($entryName, "\0") !== false
+                        || strpos($entryName, '../') !== false
+                        || strpos($entryName, '/..') !== false
+                        || $entryName === '..'
+                        || strpos($entryName, '/') === 0
+                        || preg_match('/^[a-zA-Z]:/', $entryName)
+                    ) {
+                        $zip->close();
+                        throw new \Exception('Malicious archive path detected (Zip Slip blocked).');
+                    }
+                }
+
+                $zip->extractTo($realModulesPath);
                 $zip->close();
 
                 // Check for required files after extraction
-                $module_dir = $path . '/' . $module_name;
+                $module_dir = $path . DIRECTORY_SEPARATOR . $module_name;
                 $data_controller_path = $module_dir . '/Http/Controllers/DataController.php';
                 if (!(file_exists($module_dir . '/composer.json')
                     && file_exists($module_dir . '/module.json')

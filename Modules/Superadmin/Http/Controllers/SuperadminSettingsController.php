@@ -103,6 +103,7 @@ class SuperadminSettingsController extends Controller
         $backup_disk = $this->backupDisk;
 
         $cron_job_command = $this->businessUtil->getCronJobCommand();
+        $turnstile_settings = \App\Utils\TurnstileHelper::getSettings();
 
         return view('superadmin::superadmin_settings.edit')
             ->with(compact(
@@ -113,7 +114,8 @@ class SuperadminSettingsController extends Controller
                 'languages',
                 'default_values',
                 'backup_disk',
-                'cron_job_command'
+                'cron_job_command',
+                'turnstile_settings'
             ));
     }
 
@@ -143,18 +145,31 @@ class SuperadminSettingsController extends Controller
             $system_settings = $request->only(['app_currency_id', 'invoice_business_name', 'email', 'invoice_business_landmark', 'invoice_business_zip', 'invoice_business_state', 'invoice_business_city', 'invoice_business_country', 'package_expiry_alert_days', 'superadmin_register_tc', 'welcome_email_subject', 'welcome_email_body', 'additional_js', 'additional_css', 'offline_payment_details']);
 
             //Checkboxes
-            $checkboxes = ['enable_business_based_username', 'superadmin_enable_register_tc', 'allow_email_settings_to_businesses', 'enable_new_business_registration_notification', 'enable_new_subscription_notification', 'enable_welcome_email', 'enable_offline_payment'];
+            $checkboxes = ['enable_business_based_username', 'superadmin_enable_register_tc', 'allow_email_settings_to_businesses', 'enable_new_business_registration_notification', 'enable_new_subscription_notification', 'enable_welcome_email', 'enable_offline_payment', 'enable_cloudflare_turnstile'];
             $input = $request->input();
             foreach ($checkboxes as $checkbox) {
                 $system_settings[$checkbox] = ! empty($input[$checkbox]) ? 1 : 0;
+            }
+
+            // Cloudflare Turnstile Site Key & Secret Key (persisted in system table; secret encrypted at rest)
+            if ($request->has('cloudflare_turnstile_site_key')) {
+                $system_settings['cloudflare_turnstile_site_key'] = trim((string) $request->input('cloudflare_turnstile_site_key'));
+            }
+            if (! empty($request->input('clear_cloudflare_turnstile_secret_key'))) {
+                $system_settings['cloudflare_turnstile_secret_key'] = '';
+            } elseif ($request->filled('cloudflare_turnstile_secret_key')) {
+                $system_settings['cloudflare_turnstile_secret_key'] = \App\Utils\TurnstileHelper::encryptSecret(
+                    (string) $request->input('cloudflare_turnstile_secret_key')
+                );
             }
 
             foreach ($system_settings as $key => $setting) {
                 System::updateOrCreate(
                     ['key' => $key],
                     ['value' => $setting]
-                            );
+                );
             }
+            \App\Utils\TurnstileHelper::clearCache();
 
             $env_settings = $request->only(['APP_NAME', 'APP_TITLE',
                 'APP_LOCALE', 'MAIL_MAILER', 'MAIL_HOST', 'MAIL_PORT',
@@ -172,17 +187,20 @@ class SuperadminSettingsController extends Controller
             ]);
 
             $env_settings['ALLOW_REGISTRATION'] = ! empty($request->input('ALLOW_REGISTRATION')) ? 'true' : 'false';
-            $env_settings['BROADCAST_DRIVER'] = 'pusher';
+            if (! empty($env_settings['PUSHER_APP_ID']) && ! empty($env_settings['PUSHER_APP_KEY'])) {
+                $env_settings['BROADCAST_DRIVER'] = 'pusher';
+            }
 
             $found_envs = [];
             $env_path = base_path('.env');
-            $env_lines = file($env_path);
+            $env_lines = is_readable($env_path) ? file($env_path) : [];
             foreach ($env_settings as $index => $value) {
+                // Sanitize value to prevent .env newline / quote injection
+                $safe_value = str_replace(["\r", "\n", '"'], ['', '', '\"'], (string) $value);
+                $pattern = '/^' . preg_quote($index, '/') . '=/';
                 foreach ($env_lines as $key => $line) {
-                    //Check if present then replace it.
-                    if (strpos($line, $index) !== false) {
-                        $env_lines[$key] = $index.'="'.$value.'"'.PHP_EOL;
-
+                    if (preg_match($pattern, $line)) {
+                        $env_lines[$key] = $index.'="'.$safe_value.'"'.PHP_EOL;
                         $found_envs[] = $index;
                     }
                 }
@@ -193,22 +211,28 @@ class SuperadminSettingsController extends Controller
             if (! empty($missing_envs)) {
                 $missing_envs = array_values($missing_envs);
                 foreach ($missing_envs as $k => $key) {
+                    $safe_value = str_replace(["\r", "\n", '"'], ['', '', '\"'], (string) $env_settings[$key]);
                     if ($k == 0) {
-                        $env_lines[] = PHP_EOL.$key.'="'.$env_settings[$key].'"'.PHP_EOL;
+                        $env_lines[] = PHP_EOL.$key.'="'.$safe_value.'"'.PHP_EOL;
                     } else {
-                        $env_lines[] = $key.'="'.$env_settings[$key].'"'.PHP_EOL;
+                        $env_lines[] = $key.'="'.$safe_value.'"'.PHP_EOL;
                     }
                 }
             }
 
             $env_content = implode('', $env_lines);
 
-            if (is_writable($env_path) && file_put_contents($env_path, $env_content)) {
+            if (is_writable($env_path) && file_put_contents($env_path, $env_content) !== false) {
+                try {
+                    \Illuminate\Support\Facades\Artisan::call('config:clear');
+                } catch (\Throwable $e) {
+                    // ignore cache clear error
+                }
                 $output = ['success' => 1,
                     'msg' => __('lang_v1.success'),
                 ];
             } else {
-                $output = ['success' => 0, 'msg' => 'Some setting could not be saved, make sure .env file has 644 permission & owned by www-data user'];
+                $output = ['success' => 1, 'msg' => __('lang_v1.success') . ' (Database settings including Cloudflare Turnstile saved; .env is read-only)'];
             }
         } catch (\Exception $e) {
             \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());

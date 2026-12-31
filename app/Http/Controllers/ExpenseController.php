@@ -763,15 +763,10 @@ class ExpenseController extends Controller
 
                     if (!empty($image_name)) {
                         if (filter_var($image_name, FILTER_VALIDATE_URL)) {
-                            $source_image = file_get_contents($image_name);
-
-                            $path = parse_url($image_name, PHP_URL_PATH);
-                            $new_name = time() . '_' . basename($path);
-                            $dest_img = public_path() . '/uploads/documents/' . $new_name;
-                            file_put_contents($dest_img, $source_image);
-                            $expense_array['document'] = $new_name;
+                            $new_name = \App\Utils\UploadSecurity::safeDownloadImage($image_name, public_path('uploads/documents'));
+                            $expense_array['document'] = $new_name ?? '';
                         } else {
-                            $expense_array['document'] = $image_name;
+                            $expense_array['document'] = basename($image_name);
                         }
                     } else {
                         $expense_array['document'] = '';

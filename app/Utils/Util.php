@@ -716,33 +716,18 @@ class Util
 
         $uploaded_file_name = null;
         if ($request->hasFile($file_name) && $request->file($file_name)->isValid()) {
-
             $file = $request->file($file_name);
 
-            // Laravel inbuilt server-side file type validation
-            if ($file_type == 'image') {
-                if (!$file->isValid() || !Str::startsWith($file->getMimeType(), 'image/')) {
-                    throw new \Exception('Invalid image file');
-                }
-            }
+            $context = ($file_type === 'image') ? 'image' : 'document';
+            $maxBytes = ($file_type === 'image')
+                ? (int) config('constants.image_size_limit', 5000000)
+                : (int) config('constants.document_size_limit', 5000000);
 
-            if ($file_type == 'document') {
-                $allowed_mimes = array_keys(config('constants.document_upload_mimes_types'));
-                if (!in_array($file->getMimeType(), $allowed_mimes)) {
-                    throw new \Exception('Invalid document file');
-                }
-            }
+            $validated = \App\Utils\UploadSecurity::validateUploadedFile($file, $context, $maxBytes);
+            $new_file_name = $validated['filename'];
 
-            if ($file->getSize() <= config('constants.document_size_limit')) {
-                // Sanitize file name: slugify original name (without extension), prepend time, append extension
-                $original_name = pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
-                $extension = $file->getClientOriginalExtension();
-                $sanitized_name = Str::slug($original_name);
-                $new_file_name = time() . '_' . $sanitized_name . ($extension ? '.' . $extension : '');
-
-                if ($file->storeAs($dir_name, $new_file_name)) {
-                    $uploaded_file_name = $new_file_name;
-                }
+            if ($file->storeAs($dir_name, $new_file_name)) {
+                $uploaded_file_name = $new_file_name;
             }
         }
 

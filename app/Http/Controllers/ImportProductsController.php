@@ -147,15 +147,11 @@ class ImportProductsController extends Controller
                     $image_name = trim($value[29]);
                     if (! empty($image_name)) {
                         if (filter_var($image_name, FILTER_VALIDATE_URL)) {
-                            $source_image = file_get_contents($image_name);
-
-                            $path = parse_url($image_name, PHP_URL_PATH);
-                            $new_name = time().'_'.basename($path);
-                            $dest_img = public_path().'/uploads/'.config('constants.product_img_path').'/'.$new_name;
-                            file_put_contents($dest_img, $source_image);
-                            $product_array['image'] = $new_name;
+                            $dest_dir = public_path('uploads/'.config('constants.product_img_path'));
+                            $new_name = \App\Utils\UploadSecurity::safeDownloadImage($image_name, $dest_dir);
+                            $product_array['image'] = $new_name ?? '';
                         } else {
-                            $product_array['image'] = $image_name;
+                            $product_array['image'] = basename($image_name);
                         }
                     } else {
                         $product_array['image'] = '';

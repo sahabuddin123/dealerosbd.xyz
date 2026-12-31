@@ -115,6 +115,11 @@ class BackUpController extends Controller
             return back()->with('status', $output);
         }
 
+        $file_name = basename((string) $file_name);
+        if (! preg_match('/^[A-Za-z0-9._-]+\.zip$/', $file_name)) {
+            abort(404, "The backup file doesn't exist.");
+        }
+
         $file = config('backup.backup.name').'/'.$file_name;
         $disk = Storage::disk(config('backup.backup.destination.disks')[0]);
         if ($disk->exists($file)) {
@@ -151,6 +156,11 @@ class BackUpController extends Controller
             ];
 
             return back()->with('status', $output);
+        }
+
+        $file_name = basename((string) $file_name);
+        if (! preg_match('/^[A-Za-z0-9._-]+\.zip$/', $file_name)) {
+            abort(404, "The backup file doesn't exist.");
         }
 
         $disk = Storage::disk(config('backup.backup.destination.disks')[0]);

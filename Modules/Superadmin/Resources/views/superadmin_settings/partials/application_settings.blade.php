@@ -54,4 +54,58 @@
             </div>
         </div>
     </div>
+
+    <hr>
+    <div class="row">
+        <div class="col-xs-12">
+            <h4 style="margin-top: 0; font-weight: 700;">
+                <i class="fas fa-shield-alt text-primary"></i> Cloudflare Turnstile (CAPTCHA) Security
+                @if(!empty($turnstile_settings['enabled']) && !empty($turnstile_settings['site_key']) && !empty($turnstile_settings['has_secret']))
+                    <span class="label label-success" style="margin-left: 8px; font-size: 11px;">Active</span>
+                @elseif(!empty($turnstile_settings['enabled']))
+                    <span class="label label-warning" style="margin-left: 8px; font-size: 11px;">Keys Required</span>
+                @else
+                    <span class="label label-default" style="margin-left: 8px; font-size: 11px;">Disabled</span>
+                @endif
+            </h4>
+            <p class="help-block" style="margin-top: 0;">
+                Configure your Cloudflare Turnstile <strong>Site Key</strong> and <strong>Secret Key</strong> once here. Settings are saved permanently in the database (Secret Key is encrypted) and automatically protect <strong>Login</strong>, <strong>Password Reset</strong>, and <strong>Registration</strong>.
+            </p>
+        </div>
+        <div class="col-xs-12">
+            <div class="form-group">
+                <label>
+                    {!! Form::checkbox('enable_cloudflare_turnstile', 1, !empty($turnstile_settings['enabled']), ['class' => 'input-icheck']) !!}
+                    <strong>Enable Cloudflare Turnstile CAPTCHA</strong>
+                </label>
+            </div>
+        </div>
+        <div class="col-xs-12 col-sm-6">
+            <div class="form-group">
+                {!! Form::label('cloudflare_turnstile_site_key', 'Cloudflare Turnstile Site Key:') !!}
+                {!! Form::text('cloudflare_turnstile_site_key', $turnstile_settings['site_key'] ?? '', [
+                    'class' => 'form-control',
+                    'placeholder' => 'e.g. 0x4AAAAAAA...',
+                    'autocomplete' => 'off',
+                ]) !!}
+            </div>
+        </div>
+        <div class="col-xs-12 col-sm-6">
+            <div class="form-group">
+                {!! Form::label('cloudflare_turnstile_secret_key', 'Cloudflare Turnstile Secret Key:') !!}
+                <input type="password"
+                    name="cloudflare_turnstile_secret_key"
+                    id="cloudflare_turnstile_secret_key"
+                    class="form-control"
+                    value=""
+                    autocomplete="new-password"
+                    placeholder="{{ !empty($turnstile_settings['has_secret']) ? '•••••••• (Saved — leave blank to keep existing)' : 'Enter Cloudflare Turnstile Secret Key' }}">
+                @if(!empty($turnstile_settings['has_secret']))
+                    <label style="margin-top: 5px; font-weight: normal; font-size: 12px; color: #b91c1c;">
+                        <input type="checkbox" name="clear_cloudflare_turnstile_secret_key" value="1"> Clear saved Secret Key
+                    </label>
+                @endif
+            </div>
+        </div>
+    </div>
 </div>

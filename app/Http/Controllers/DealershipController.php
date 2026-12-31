@@ -1700,7 +1700,8 @@ class DealershipController extends Controller
             if ($request->hasFile('document')) {
                 $file = $request->file('document');
                 if ($file->isValid()) {
-                    $file_name = 'claim_settlement_' . time() . '_' . rand(1000, 9999) . '.' . $file->getClientOriginalExtension();
+                    $validated = \App\Utils\UploadSecurity::validateUploadedFile($file, 'document');
+                    $file_name = 'claim_settlement_' . $validated['filename'];
                     $file->move(public_path('uploads/documents'), $file_name);
                     $document_path = 'uploads/documents/' . $file_name;
                 }

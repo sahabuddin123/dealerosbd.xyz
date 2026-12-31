@@ -449,8 +449,11 @@ class ManageUserController extends Controller
      */
     public function signInAsUser($id)
     {
-        if (! auth()->user()->can('superadmin') && empty(session('previous_user_id'))) {
-            abort(403, 'Unauthorized action.');
+        $previousUserId = session('previous_user_id');
+        if (! auth()->user()->can('superadmin')) {
+            if (empty($previousUserId) || (int) $id !== (int) $previousUserId) {
+                abort(403, 'Unauthorized action.');
+            }
         }
 
         $user_id = auth()->user()->id;

@@ -134,50 +134,52 @@ class Media extends Model
     }
 
     /**
-     * Uploads requested file to storage.
+     * Uploads requested file to storage with strict anti-malware validation.
      */
     public static function uploadFile($file)
     {
-        $file_name = null;
-        if ($file->getSize() <= config('constants.document_size_limit')) {
-            $new_file_name = time().'_'.mt_rand().'_'.$file->getClientOriginalName();
-            if ($file->storeAs('/media', $new_file_name)) {
-                $file_name = $new_file_name;
-            }
+        if (empty($file) || ! $file->isValid()) {
+            return null;
         }
 
-        return $file_name;
+        $validated = \App\Utils\UploadSecurity::validateUploadedFile($file, 'media');
+        $new_file_name = $validated['filename'];
+        if ($file->storeAs('/media', $new_file_name)) {
+            return $new_file_name;
+        }
+
+        return null;
     }
 
     public static function uploadBase64Image($base64_string)
     {
-        $file_name = time().'_'.mt_rand().'_media.jpg';
+        $maxBytes = (int) config('constants.image_size_limit', 5000000);
+        $validated = \App\Utils\UploadSecurity::validateBase64Image($base64_string, $maxBytes);
+        $file_name = time().'_'.\Illuminate\Support\Str::random(10).'_media.'.$validated['extension'];
 
-        $output_file = public_path('uploads').'/media/'.$file_name;
+        $mediaDir = public_path('uploads/media');
+        if (! is_dir($mediaDir)) {
+            @mkdir($mediaDir, 0755, true);
+        }
 
-        // open the output file for writing
-        $ifp = fopen($output_file, 'wb');
-
-        fwrite($ifp, base64_decode($base64_string));
-
-        // clean up the file resource
-        fclose($ifp);
+        $output_file = $mediaDir.DIRECTORY_SEPARATOR.$file_name;
+        file_put_contents($output_file, $validated['binary']);
 
         return $file_name;
     }
 
     /**
-     * Deletes resource from database and storage
+     * Deletes resource from database and storage safely.
      */
     public static function deleteMedia($business_id, $media_id)
     {
         $media = Media::where('business_id', $business_id)
                         ->findOrFail($media_id);
 
-        $media_path = public_path('uploads/media/'.$media->file_name);
+        $media_path = \App\Utils\UploadSecurity::resolveSafePath(public_path('uploads/media'), (string) $media->file_name);
 
-        if (file_exists($media_path)) {
-            unlink($media_path);
+        if (! empty($media_path) && is_file($media_path)) {
+            @unlink($media_path);
         }
         $media->delete();
     }

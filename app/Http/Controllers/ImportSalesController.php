@@ -101,8 +101,9 @@ class ImportSalesController extends Controller
         $business_id = request()->session()->get('user.business_id');
 
         if ($request->hasFile('sales')) {
-            $file_name = time().'_'.$request->sales->getClientOriginalName();
-            $request->sales->storeAs('temp', $file_name);
+            $validated = \App\Utils\UploadSecurity::validateUploadedFile($request->file('sales'), 'spreadsheet');
+            $file_name = $validated['filename'];
+            $request->file('sales')->storeAs('temp', $file_name);
 
             $parsed_array = $this->__parseData($file_name);
 
@@ -134,7 +135,13 @@ class ImportSalesController extends Controller
 
     public function __parseData($file_name)
     {
-        $array = Excel::toArray([], public_path('uploads/temp/'.$file_name))[0];
+        $safe_path = \App\Utils\UploadSecurity::resolveSafePath(public_path('uploads/temp'), (string) $file_name);
+        $ext = strtolower(pathinfo((string) $safe_path, PATHINFO_EXTENSION));
+        if (empty($safe_path) || ! in_array($ext, ['csv', 'xls', 'xlsx'], true)) {
+            throw new \Exception('Invalid import file path.');
+        }
+
+        $array = Excel::toArray([], $safe_path)[0];
 
         //remove blank columns from headers
         $headers = array_filter($array[0]);
@@ -166,16 +173,21 @@ class ImportSalesController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
+        $file_path = null;
         try {
             DB::beginTransaction();
 
-            $file_name = $request->input('file_name');
+            $file_name = basename((string) $request->input('file_name'));
             $import_fields = $request->input('import_fields');
             $group_by = $request->input('group_by');
             $location_id = $request->input('location_id');
             $business_id = $request->session()->get('user.business_id');
 
-            $file_path = public_path('uploads/temp/'.$file_name);
+            $file_path = \App\Utils\UploadSecurity::resolveSafePath(public_path('uploads/temp'), $file_name);
+            $ext = strtolower(pathinfo((string) $file_path, PATHINFO_EXTENSION));
+            if (empty($file_path) || ! in_array($ext, ['csv', 'xls', 'xlsx'], true)) {
+                throw new \Exception('Invalid import file.');
+            }
             $parsed_array = $this->__parseData($file_name);
             //Remove header row
             unset($parsed_array[0]);
@@ -199,12 +211,16 @@ class ImportSalesController extends Controller
                 'msg' => $e->getMessage(),
             ];
 
-            @unlink($file_path);
+            if (! empty($file_path) && is_file($file_path)) {
+                @unlink($file_path);
+            }
 
             return redirect('import-sales')->with('notification', $output);
         }
 
-        @unlink($file_path);
+        if (! empty($file_path) && is_file($file_path)) {
+            @unlink($file_path);
+        }
 
         return redirect('import-sales')->with('status', $output);
     }

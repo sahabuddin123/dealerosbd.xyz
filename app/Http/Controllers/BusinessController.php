@@ -176,6 +176,17 @@ class BusinessController extends Controller
                 }
             }
 
+            if (\App\Utils\TurnstileHelper::isEnabled()) {
+                $turnstile_validator = Validator::make($request->all(), [
+                    'cf-turnstile-response' => ['required', new \App\Rules\CloudflareTurnstile],
+                ], [
+                    'cf-turnstile-response.required' => 'Please complete the Cloudflare security check.',
+                ]);
+                if ($turnstile_validator->fails()) {
+                    return back()->withErrors($turnstile_validator)->withInput();
+                }
+            }
+
 
             DB::beginTransaction();
 

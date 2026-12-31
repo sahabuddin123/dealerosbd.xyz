@@ -794,7 +794,7 @@ class HomeController extends Controller
 
     public function showNotification($id)
     {
-        $notification = DatabaseNotification::find($id);
+        $notification = auth()->user()->notifications()->findOrFail($id);
 
         $data = $notification->data;
 
@@ -812,7 +812,17 @@ class HomeController extends Controller
                 $business_id = request()->session()->get('user.business_id');
 
                 $model_id = $request->input('model_id');
-                $model = $request->input('model_type');
+                $model = ltrim((string) $request->input('model_type'), '\\');
+                $allowed_models = [
+                    'App\Transaction', 'App\TransactionPayment', 'App\DocumentAndNote',
+                    'App\Product', 'App\Variation', 'App\Contact', 'App\User', 'App\Business',
+                    'Modules\Essentials\Entities\Document', 'Modules\Essentials\Entities\EssentialsTodoComment',
+                    'Modules\Essentials\Entities\ToDo', 'Modules\Project\Entities\ProjectTask',
+                    'Modules\Repair\Entities\JobSheet',
+                ];
+                if (! in_array($model, $allowed_models, true) || ! class_exists($model)) {
+                    abort(403, 'Unauthorized model type.');
+                }
                 $model_media_type = $request->input('model_media_type');
 
                 DB::beginTransaction();

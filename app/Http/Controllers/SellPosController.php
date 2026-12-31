@@ -2420,7 +2420,10 @@ class SellPosController extends Controller
             $paid_amount = $this->transactionUtil->getTotalPaid($transaction->id);
             $total_payable = $transaction->final_total - $paid_amount;
 
-            $pay_function = 'pay_' . $request->gateway;
+            if (empty($transaction)) { abort(404); }
+            $gateway = (string) $request->gateway;
+            if (! in_array($gateway, ['stripe', 'razorpay'], true)) { abort(400, 'Invalid payment gateway.'); }
+            $pay_function = 'pay_' . $gateway;
 
             $payment_id = $this->$pay_function($transaction, $total_payable, $request);
 
