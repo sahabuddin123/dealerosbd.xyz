@@ -95,6 +95,7 @@
 @include('sale_pos.partials.edit_company_discount_modal', ['company_discount_type' => $transaction->company_discount_type ?? 'fixed', 'company_discount_value' => $transaction->company_discount_value ?? 0, 'company_discount_amount' => $transaction->company_discount_amount ?? 0])
 @include('sale_pos.partials.edit_damage_modal', ['products_damage_amount' => $transaction->products_damage_amount ?? 0])
 @include('sale_pos.partials.edit_return_modal', ['return_adjustment_amount' => $transaction->return_adjustment_amount ?? 0])
+@include('sale_pos.partials.edit_additional_income_modal', ['additional_income_amount' => $transaction->additional_income_amount ?? 0, 'additional_income_note' => $transaction->additional_income_note ?? ''])
 
 @stop
 

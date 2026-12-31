@@ -67,9 +67,22 @@
     <div class="row no-print" style="margin-bottom: 8px;">
         <div class="col-md-6 col-sm-6 col-xs-12" style="margin-bottom: 12px;">
             <div style="background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid #2563eb; border-radius: 12px; padding: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.03);">
-                <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Stock Valuation at DP (Cost)</span>
+                <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Total Inventory Value at DP (Cost)</span>
                 <h3 style="margin: 6px 0 2px 0; font-size: 22px; font-weight: 900; color: #2563eb;" class="display_currency" data-currency_symbol="true">{{ $total_dp_valuation }}</h3>
-                <small style="font-size: 11px; color: #94a3b8;"><i class="fa fa-boxes text-primary"></i> Total Capital Invested in Stock</small>
+                @if(($damage_capital ?? 0) > 0 || ($free_goods_amount_capital ?? 0) > 0)
+                    <small style="font-size: 11.5px; color: #475569; display: block;">
+                        <i class="fa fa-boxes text-primary"></i>
+                        Product Stock: <strong class="display_currency" data-currency_symbol="true">{{ $base_dp_valuation ?? $total_dp_valuation }}</strong>
+                        @if(($damage_capital ?? 0) > 0)
+                            + Damage Capital: <strong style="color: #d97706;" class="display_currency" data-currency_symbol="true">{{ $damage_capital }}</strong>
+                        @endif
+                        @if(($free_goods_amount_capital ?? 0) > 0)
+                            + Free Goods Amt: <strong style="color: #059669;" class="display_currency" data-currency_symbol="true">{{ $free_goods_amount_capital }}</strong>
+                        @endif
+                    </small>
+                @else
+                    <small style="font-size: 11px; color: #94a3b8;"><i class="fa fa-boxes text-primary"></i> Total Capital Invested in Stock</small>
+                @endif
             </div>
         </div>
         <div class="col-md-6 col-sm-6 col-xs-12" style="margin-bottom: 12px;">
@@ -92,7 +105,14 @@
             </thead>
             <tbody>
                 <tr style="font-weight: 900; font-size: 14px;">
-                    <td style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #2563eb;"><span class="display_currency" data-currency_symbol="true">{{ $total_dp_valuation }}</span></td>
+                    <td style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #2563eb;">
+                        <span class="display_currency" data-currency_symbol="true">{{ $total_dp_valuation }}</span>
+                        @if(($damage_capital ?? 0) > 0 || ($free_goods_amount_capital ?? 0) > 0)
+                            <div style="font-size: 10px; font-weight: 600; color: #475569; margin-top: 2px;">
+                                (Stock: <span class="display_currency" data-currency_symbol="true">{{ $base_dp_valuation ?? $total_dp_valuation }}</span>@if(($damage_capital ?? 0) > 0) + Damage: <span class="display_currency" data-currency_symbol="true">{{ $damage_capital }}</span>@endif @if(($free_goods_amount_capital ?? 0) > 0) + Free Amt: <span class="display_currency" data-currency_symbol="true">{{ $free_goods_amount_capital }}</span>@endif)
+                            </div>
+                        @endif
+                    </td>
                     <td style="padding: 6px 8px; border: 1px solid #cbd5e1; color: #16a34a;"><span class="display_currency" data-currency_symbol="true">{{ $total_tp_valuation }}</span></td>
                 </tr>
             </tbody>
@@ -147,8 +167,20 @@
                         @endforelse
                     </tbody>
                     <tfoot>
+                        @if(($damage_capital ?? 0) > 0)
+                        <tr style="background: #f8fafc; font-weight: 700;">
+                            <td colspan="6" style="padding: 7px 10px; text-align: right; color: #334155;">Product Stock Subtotal:</td>
+                            <td style="padding: 7px 10px; text-align: right; color: #2563eb;"><span class="display_currency" data-currency_symbol="true">{{ $base_dp_valuation ?? $total_dp_valuation }}</span></td>
+                            <td style="padding: 7px 10px; text-align: right; color: #16a34a;"><span class="display_currency" data-currency_symbol="true">{{ $total_tp_valuation }}</span></td>
+                        </tr>
+                        <tr style="background: #fffbeb; font-weight: 700;">
+                            <td colspan="6" style="padding: 7px 10px; text-align: right; color: #b45309;">+ Unsettled Damage Capital (Added to Purchase Stock Value):</td>
+                            <td style="padding: 7px 10px; text-align: right; color: #d97706;">+<span class="display_currency" data-currency_symbol="true">{{ $damage_capital }}</span></td>
+                            <td style="padding: 7px 10px; text-align: right; color: #94a3b8;">&mdash;</td>
+                        </tr>
+                        @endif
                         <tr style="background: #f1f5f9; font-weight: 900; border-top: 2px solid #0f172a;">
-                            <td colspan="6" style="padding: 8px 10px; text-align: right; text-transform: uppercase;">Total Stock Valuation:</td>
+                            <td colspan="6" style="padding: 8px 10px; text-align: right; text-transform: uppercase;">Total Stock Valuation (Capital by DP / Sales Potential by TP):</td>
                             <td style="padding: 8px 10px; text-align: right; color: #2563eb; font-size: 12.5px;"><span class="display_currency" data-currency_symbol="true">{{ $total_dp_valuation }}</span></td>
                             <td style="padding: 8px 10px; text-align: right; color: #16a34a; font-size: 12.5px;"><span class="display_currency" data-currency_symbol="true">{{ $total_tp_valuation }}</span></td>
                         </tr>

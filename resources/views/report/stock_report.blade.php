@@ -73,7 +73,10 @@
                     <td>@lang('lang_v1.profit_margin')</td>
                 </tr>
                 <tr>
-                    <td><h3 id="closing_stock_by_pp" class="mb-0 mt-0"></h3></td>
+                    <td>
+                        <h3 id="closing_stock_by_pp" class="mb-0 mt-0"></h3>
+                        <small id="closing_stock_by_pp_breakdown" class="text-muted" style="display: none; margin-top: 4px; font-size: 11.5px;"></small>
+                    </td>
                     <td><h3 id="closing_stock_by_sp" class="mb-0 mt-0"></h3></td>
                     <td><h3 id="potential_profit" class="mb-0 mt-0"></h3></td>
                     <td><h3 id="profit_margin" class="mb-0 mt-0"></h3></td>

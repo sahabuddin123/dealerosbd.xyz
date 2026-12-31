@@ -3,13 +3,16 @@
 namespace App\Http\Controllers;
 
 use App\Brands;
+use App\BusinessLocation;
 use App\Category;
 use App\Contact;
 use App\DealershipClaim;
 use App\DealershipClaimLine;
 use App\DealershipClaimSettlement;
 use App\DealershipCompany;
+use App\FreeGoodsSettlement;
 use App\Product;
+use App\PurchaseLine;
 use App\Transaction;
 use App\TransactionPayment;
 use App\TransactionSellLine;
@@ -532,7 +535,10 @@ class DealershipController extends Controller
 
     public function dsrsIndex(Request $request)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
 
         if ($request->ajax()) {
             $payment_sub = DB::table('transaction_payments')
@@ -1023,6 +1029,13 @@ class DealershipController extends Controller
         $date_range = $parsed['date_range'];
 
         $dsrs = User::dsrDropdown($business_id, true, false);
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $start_date)) {
+            $start_date = date('Y-m-01');
+        }
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $end_date)) {
+            $end_date = date('Y-m-d');
+        }
+
         $companies = DealershipCompany::forDropdown($business_id, true, true);
         $selected_dsr = !empty($dsr_id) ? User::where('business_id', $business_id)->find($dsr_id) : null;
 
@@ -2057,19 +2070,21 @@ class DealershipController extends Controller
                 ->where('p.company_id', $comp->id)
                 ->whereDate('t.transaction_date', '>=', $start_date)
                 ->whereDate('t.transaction_date', '<=', $end_date)
-                ->select(DB::raw('SUM(IF(tspl.id IS NOT NULL, (tspl.quantity - COALESCE(tspl.qty_returned, 0)), (tsl.quantity - COALESCE(tsl.quantity_returned, 0))) * COALESCE(NULLIF(pl.purchase_price_inc_tax, 0), NULLIF(v.dp, 0), v.default_purchase_price, 0)) as total_cogs'))
+                ->select(DB::raw('SUM(LEAST(IF(tspl.id IS NOT NULL, (tspl.quantity - COALESCE(tspl.qty_returned, 0)), GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0))), GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0))) * COALESCE(NULLIF(pl.purchase_price_inc_tax, 0), NULLIF(v.dp, 0), v.default_purchase_price, 0)) as total_cogs'))
                 ->value('total_cogs') ?? 0;
 
             // Dealership Trading Profit & Company Recoveries:
-            // 1. Gross Profit = Core trading profit BEFORE company recoveries (Net Invoiced Sales - Delivered COGS)
-            // 2. Company Recoveries = Company Trade Discount + Damage Deduction
-            // 3. Net Realized Profit = Gross Profit + Company Recoveries
-            $company_recoveries = $company_discount + $damages;
-            $net_invoiced_sales = max(0, $sells - $dealer_discount - $company_discount - $damages);
+            // 1. Trading Sales (Excl. Damage) = Gross Sales - Dealer Discount - Company Trade Discount
+            //    (Damage is Stock Capital added to Stock Value by Purchase Price — excluded from Profit)
+            // 2. Gross Profit = Trading Sales - Delivered COGS
+            // 3. Company Recoveries (Profit) = Company Trade Discount ONLY
+            // 4. Net Realized Profit = Gross Profit + Company Trade Discount Recovery
+            $company_recoveries = $company_discount;
+            $trading_sales = max(0, $sells - $dealer_discount - $company_discount);
             $realized_revenue = max(0, $sells - $dealer_discount);
-            $gross_profit = $net_invoiced_sales - $cogs;
+            $gross_profit = $trading_sales - $cogs;
             $net_realized_profit = $gross_profit + $company_recoveries;
-            $margin_pct = $net_invoiced_sales > 0 ? ($gross_profit / $net_invoiced_sales) * 100 : 0;
+            $margin_pct = $trading_sales > 0 ? ($gross_profit / $trading_sales) * 100 : 0;
 
             $report_data[] = [
                 'id' => $comp->id,
@@ -2100,6 +2115,13 @@ class DealershipController extends Controller
         $start_date = $parsed['start_date'];
         $end_date = $parsed['end_date'];
         $date_range = $parsed['date_range'];
+
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $start_date)) {
+            $start_date = date('Y-m-01');
+        }
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $end_date)) {
+            $end_date = date('Y-m-d');
+        }
 
         $companies = DealershipCompany::forDropdown($business_id, true, true);
         $selected_company = !empty($company_id) ? DealershipCompany::where('business_id', $business_id)->find($company_id) : null;
@@ -2467,14 +2489,40 @@ class DealershipController extends Controller
 
         $stock_items = $query->get();
 
-        $total_dp_valuation = 0;
+        $base_dp_valuation = 0;
         $total_tp_valuation = 0;
         foreach ($stock_items as $item) {
-            $total_dp_valuation += ($item->current_stock * $item->dp);
+            $base_dp_valuation += ($item->current_stock * $item->dp);
             $total_tp_valuation += ($item->current_stock * $item->tp);
         }
 
-        return view('dealership.reports.company_stock', compact('companies', 'stock_items', 'company_id', 'total_dp_valuation', 'total_tp_valuation'));
+        $damage_capital = $this->transactionUtil->getUnsettledDamageCapital(
+            $business_id,
+            null,
+            null,
+            null,
+            null,
+            !empty($company_id) ? $company_id : null
+        );
+        $free_goods_amount_capital = $this->transactionUtil->getFreeGoodsAmountCapital(
+            $business_id,
+            null,
+            null,
+            null,
+            !empty($company_id) ? $company_id : null
+        );
+        $total_dp_valuation = $base_dp_valuation + $damage_capital + $free_goods_amount_capital;
+
+        return view('dealership.reports.company_stock', compact(
+            'companies',
+            'stock_items',
+            'company_id',
+            'base_dp_valuation',
+            'damage_capital',
+            'free_goods_amount_capital',
+            'total_dp_valuation',
+            'total_tp_valuation'
+        ));
     }
 
     public function reportCompanyDueAging(Request $request)
@@ -2593,5 +2641,766 @@ class DealershipController extends Controller
         }
 
         return view('dealership.reports.company_due_aging', compact('companies', 'items', 'aging_buckets', 'company_id'));
+    }
+
+    /**
+     * Company Free Goods / Bonus Scheme Claim & Return Management Report
+     */
+    public function reportFreeGoods(Request $request)
+    {
+        if (! auth()->user()->can('sell.view') && ! auth()->user()->can('purchase.view') && ! auth()->user()->can('profit_loss_report.view') && ! auth()->user()->can('superadmin')) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
+        $company_id = $request->input('company_id');
+        $location_id = $request->input('location_id');
+        $search = trim((string) $request->input('search', ''));
+        $preset = $request->input('preset', '');
+
+        if ($preset === 'today') {
+            $start_date = date('Y-m-d');
+            $end_date = date('Y-m-d');
+            $date_range = $start_date . ' ~ ' . $end_date;
+        } elseif ($preset === 'yesterday') {
+            $start_date = date('Y-m-d', strtotime('-1 day'));
+            $end_date = $start_date;
+            $date_range = $start_date . ' ~ ' . $end_date;
+        } elseif ($preset === 'all') {
+            $start_date = '2000-01-01';
+            $end_date = date('Y-m-d');
+            $date_range = '';
+        } else {
+            $parsed = $this->parseDateRange($request, date('Y-m-01'), date('Y-m-d'));
+            $start_date = $parsed['start_date'];
+            $end_date = $parsed['end_date'];
+            $date_range = $parsed['date_range'];
+        }
+
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $start_date)) {
+            $start_date = date('Y-m-01');
+        }
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $end_date)) {
+            $end_date = date('Y-m-d');
+        }
+
+        $companies = DealershipCompany::forDropdown($business_id, true, true);
+        $companies_only = DealershipCompany::forDropdown($business_id, false, false);
+        $locations = BusinessLocation::forDropdown($business_id, true);
+        $locations_only = BusinessLocation::forDropdown($business_id, false);
+
+        // 1. All-time Free Goods given per variation (for authoritative Company Receivable balance)
+        $all_time_q = DB::table('transaction_sell_lines as tsl')
+            ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+            ->join('products as p', 'tsl.product_id', '=', 'p.id')
+            ->join('variations as v', 'tsl.variation_id', '=', 'v.id')
+            ->leftJoin('dealership_companies as dc', 'p.company_id', '=', 'dc.id')
+            ->leftJoin('units as u', 'p.unit_id', '=', 'u.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('tsl.free_quantity', '>', 0);
+
+        if (! empty($company_id)) {
+            $all_time_q->where(function ($q) use ($company_id) {
+                $q->where('p.company_id', $company_id)->orWhere('t.company_id', $company_id);
+            });
+        }
+        if (! empty($location_id)) {
+            $all_time_q->where('t.location_id', $location_id);
+        }
+        if ($search !== '') {
+            $all_time_q->where(function ($q) use ($search) {
+                $q->where('p.name', 'like', "%{$search}%")
+                  ->orWhere('p.sku', 'like', "%{$search}%")
+                  ->orWhere('v.sub_sku', 'like', "%{$search}%");
+            });
+        }
+
+        $all_time_rows = $all_time_q->select([
+            'tsl.product_id',
+            'tsl.variation_id',
+            'p.name as product_name',
+            'p.sku',
+            'p.company_id',
+            'dc.name as company_name',
+            'u.short_name as unit_name',
+            DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) as unit_dp'),
+            DB::raw('SUM(tsl.free_quantity) as all_time_free_qty'),
+            DB::raw('SUM(GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0))) as all_time_sold_qty'),
+        ])
+        ->selectRaw('SUM(CASE WHEN DATE(t.transaction_date) BETWEEN ? AND ? THEN tsl.free_quantity ELSE 0 END) as period_free_qty', [$start_date, $end_date])
+        ->selectRaw('SUM(CASE WHEN DATE(t.transaction_date) BETWEEN ? AND ? THEN GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0)) ELSE 0 END) as period_sold_qty', [$start_date, $end_date])
+        ->selectRaw('COUNT(DISTINCT CASE WHEN DATE(t.transaction_date) BETWEEN ? AND ? THEN t.id END) as period_invoices', [$start_date, $end_date])
+        ->groupBy('tsl.product_id', 'tsl.variation_id', 'p.name', 'p.sku', 'p.company_id', 'dc.name', 'u.short_name', 'v.dp', 'v.default_purchase_price')
+        ->orderByDesc('period_free_qty')
+        ->orderByDesc('all_time_free_qty')
+        ->get();
+
+        // 2. Total returned per variation from free_goods_settlements (both product returns and product-linked amount settlements)
+        $returned_q = DB::table('free_goods_settlements')
+            ->where('business_id', $business_id)
+            ->whereNotNull('variation_id');
+        if (! empty($location_id)) {
+            $returned_q->where('location_id', $location_id);
+        }
+        $returned_by_var = $returned_q
+            ->select([
+                'variation_id',
+                DB::raw('SUM(returned_quantity) as total_returned'),
+            ])
+            ->selectRaw('SUM(CASE WHEN settlement_date BETWEEN ? AND ? THEN returned_quantity ELSE 0 END) as period_returned', [$start_date, $end_date])
+            ->groupBy('variation_id')
+            ->get()
+            ->keyBy('variation_id');
+
+        // 2b. Total Cash / Amount reimbursements recorded (adds to Total Inventory Value)
+        $amt_q = DB::table('free_goods_settlements')
+            ->where('business_id', $business_id)
+            ->where('settlement_type', 'amount');
+        if (! empty($company_id)) {
+            $amt_q->where('company_id', $company_id);
+        }
+        if (! empty($location_id)) {
+            $amt_q->where('location_id', $location_id);
+        }
+        $total_amount_settled = floatval((clone $amt_q)->sum('settlement_amount') ?? 0);
+        $period_amount_settled = floatval((clone $amt_q)->whereBetween('settlement_date', [$start_date, $end_date])->sum('settlement_amount') ?? 0);
+
+        $product_summary = [];
+        $kpis = [
+            'period_free_qty' => 0,
+            'period_free_value' => 0,
+            'all_time_free_qty' => 0,
+            'all_time_free_value' => 0,
+            'total_returned_qty' => 0,
+            'total_returned_value' => 0,
+            'total_amount_settled' => $total_amount_settled,
+            'period_amount_settled' => $period_amount_settled,
+            'purchase_free_qty' => 0,
+            'purchase_free_value' => 0,
+            'pending_qty' => 0,
+            'pending_value' => 0,
+            'invoice_count' => 0,
+        ];
+
+        foreach ($all_time_rows as $r) {
+            $ret_row = $returned_by_var->get($r->variation_id);
+            $all_returned = floatval($ret_row->total_returned ?? 0);
+            $period_returned = floatval($ret_row->period_returned ?? 0);
+            $all_free = floatval($r->all_time_free_qty ?? 0);
+            $period_free = floatval($r->period_free_qty ?? 0);
+            $unit_dp = floatval($r->unit_dp ?? 0);
+            $pending = max(0, $all_free - $all_returned);
+
+            $product_summary[] = (object) [
+                'product_id' => $r->product_id,
+                'variation_id' => $r->variation_id,
+                'product_name' => $r->product_name,
+                'sku' => $r->sku,
+                'company_id' => $r->company_id,
+                'company_name' => $r->company_name ?? 'General / Unassigned',
+                'unit_name' => $r->unit_name ?? 'Pcs',
+                'unit_dp' => $unit_dp,
+                'period_sold_qty' => floatval($r->period_sold_qty ?? 0),
+                'period_free_qty' => $period_free,
+                'period_free_value' => $period_free * $unit_dp,
+                'all_time_free_qty' => $all_free,
+                'total_returned_qty' => $all_returned,
+                'period_returned_qty' => $period_returned,
+                'pending_qty' => $pending,
+                'pending_value' => $pending * $unit_dp,
+                'period_invoices' => intval($r->period_invoices ?? 0),
+            ];
+
+            $kpis['period_free_qty'] += $period_free;
+            $kpis['period_free_value'] += ($period_free * $unit_dp);
+            $kpis['all_time_free_qty'] += $all_free;
+            $kpis['all_time_free_value'] += ($all_free * $unit_dp);
+            $kpis['total_returned_qty'] += $all_returned;
+            $kpis['total_returned_value'] += ($all_returned * $unit_dp);
+            $kpis['pending_qty'] += $pending;
+            $kpis['pending_value'] += ($pending * $unit_dp);
+        }
+
+        // 3. Invoice-wise Free Goods Ledger (for selected date range)
+        $inv_q = DB::table('transaction_sell_lines as tsl')
+            ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+            ->join('products as p', 'tsl.product_id', '=', 'p.id')
+            ->join('variations as v', 'tsl.variation_id', '=', 'v.id')
+            ->leftJoin('contacts as c', 't.contact_id', '=', 'c.id')
+            ->leftJoin('dealership_companies as dc', 'p.company_id', '=', 'dc.id')
+            ->leftJoin('units as u', 'p.unit_id', '=', 'u.id')
+            ->leftJoin('business_locations as bl', 't.location_id', '=', 'bl.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('tsl.free_quantity', '>', 0)
+            ->whereDate('t.transaction_date', '>=', $start_date)
+            ->whereDate('t.transaction_date', '<=', $end_date);
+
+        if (! empty($company_id)) {
+            $inv_q->where(function ($q) use ($company_id) {
+                $q->where('p.company_id', $company_id)->orWhere('t.company_id', $company_id);
+            });
+        }
+        if (! empty($location_id)) {
+            $inv_q->where('t.location_id', $location_id);
+        }
+        if ($search !== '') {
+            $inv_q->where(function ($q) use ($search) {
+                $q->where('p.name', 'like', "%{$search}%")
+                  ->orWhere('p.sku', 'like', "%{$search}%")
+                  ->orWhere('t.invoice_no', 'like', "%{$search}%")
+                  ->orWhere('c.name', 'like', "%{$search}%");
+            });
+        }
+
+        $invoice_lines = $inv_q->select([
+            't.id as transaction_id',
+            't.invoice_no',
+            't.transaction_date',
+            'c.name as dsr_name',
+            'c.mobile as dsr_mobile',
+            'bl.name as location_name',
+            'dc.name as company_name',
+            'p.name as product_name',
+            'p.sku',
+            'u.short_name as unit_name',
+            DB::raw('GREATEST(0, tsl.quantity - COALESCE(tsl.quantity_returned, 0)) as sold_qty'),
+            'tsl.free_quantity as free_qty',
+            DB::raw('COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0) as unit_dp'),
+        ])
+        ->orderByDesc('t.transaction_date')
+        ->orderByDesc('t.id')
+        ->limit(500)
+        ->get();
+
+        $kpis['invoice_count'] = $invoice_lines->pluck('transaction_id')->unique()->count();
+
+        // 4. Company Return / Amount Settlement History
+        $settle_q = FreeGoodsSettlement::with(['company', 'product.unit', 'location', 'createdByUser'])
+            ->where('business_id', $business_id);
+        if (! empty($company_id)) {
+            $settle_q->where('company_id', $company_id);
+        }
+        if (! empty($location_id)) {
+            $settle_q->where('location_id', $location_id);
+        }
+        $settlements = $settle_q->orderByDesc('settlement_date')->orderByDesc('id')->limit(200)->get();
+
+        // 5. Purchase Free / Bonus Goods Received from Company (purchase_lines.free_quantity > 0)
+        $pf_q = DB::table('purchase_lines as pl')
+            ->join('transactions as t', 'pl.transaction_id', '=', 't.id')
+            ->join('products as p', 'pl.product_id', '=', 'p.id')
+            ->join('variations as v', 'pl.variation_id', '=', 'v.id')
+            ->leftJoin('contacts as sup', 't.contact_id', '=', 'sup.id')
+            ->leftJoin('dealership_companies as dc', 'p.company_id', '=', 'dc.id')
+            ->leftJoin('units as u', 'p.unit_id', '=', 'u.id')
+            ->leftJoin('business_locations as bl', 't.location_id', '=', 'bl.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'purchase')
+            ->where('t.status', 'received')
+            ->where('pl.free_quantity', '>', 0)
+            ->whereDate('t.transaction_date', '>=', $start_date)
+            ->whereDate('t.transaction_date', '<=', $end_date);
+
+        if (! empty($company_id)) {
+            $pf_q->where(function ($q) use ($company_id) {
+                $q->where('p.company_id', $company_id)->orWhere('t.company_id', $company_id);
+            });
+        }
+        if (! empty($location_id)) {
+            $pf_q->where('t.location_id', $location_id);
+        }
+        if ($search !== '') {
+            $pf_q->where(function ($q) use ($search) {
+                $q->where('p.name', 'like', "%{$search}%")
+                  ->orWhere('p.sku', 'like', "%{$search}%")
+                  ->orWhere('t.ref_no', 'like', "%{$search}%")
+                  ->orWhere('sup.name', 'like', "%{$search}%");
+            });
+        }
+
+        $purchase_free_lines = $pf_q->select([
+            't.id as transaction_id',
+            't.ref_no',
+            't.transaction_date',
+            'sup.name as supplier_name',
+            'bl.name as location_name',
+            'dc.name as company_name',
+            'p.name as product_name',
+            'p.sku',
+            'u.short_name as unit_name',
+            'pl.quantity as billed_qty',
+            'pl.free_quantity as free_qty',
+            DB::raw('COALESCE(NULLIF(pl.purchase_price_inc_tax, 0), NULLIF(v.dp, 0), v.default_purchase_price, 0) as unit_dp'),
+        ])
+        ->orderByDesc('t.transaction_date')
+        ->orderByDesc('t.id')
+        ->limit(500)
+        ->get();
+
+        foreach ($purchase_free_lines as $pfl) {
+            $kpis['purchase_free_qty'] += floatval($pfl->free_qty);
+            $kpis['purchase_free_value'] += (floatval($pfl->free_qty) * floatval($pfl->unit_dp));
+        }
+
+        return view('dealership.reports.free_goods', compact(
+            'companies',
+            'companies_only',
+            'locations',
+            'locations_only',
+            'company_id',
+            'location_id',
+            'search',
+            'preset',
+            'start_date',
+            'end_date',
+            'date_range',
+            'product_summary',
+            'invoice_lines',
+            'settlements',
+            'purchase_free_lines',
+            'kpis'
+        ));
+    }
+
+    /**
+     * Record Free Goods Replacement / Return received from Company:
+     * - settlement_type = 'product': adds physical returned quantity back into warehouse stock
+     * - settlement_type = 'amount': records Company Cash / Amount reimbursement added to Total Inventory Value (Capital)
+     */
+    public function storeFreeGoodsReturn(Request $request)
+    {
+        if (! auth()->user()->can('sell.create') && ! auth()->user()->can('purchase.create') && ! auth()->user()->can('purchase.update') && ! auth()->user()->can('superadmin')) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
+        $user_id = auth()->id();
+        $settlement_type = $request->input('settlement_type', 'product') === 'amount' ? 'amount' : 'product';
+
+        if ($settlement_type === 'amount') {
+            $request->validate([
+                'location_id' => 'required|integer',
+                'settlement_amount' => 'required|numeric|min:0.01',
+                'settlement_date' => 'required|date',
+                'returned_quantity' => 'nullable|numeric|min:0',
+            ]);
+        } else {
+            $request->validate([
+                'product_id' => 'required|integer',
+                'variation_id' => 'required|integer',
+                'location_id' => 'required|integer',
+                'returned_quantity' => 'required|numeric|min:0.0001',
+                'settlement_date' => 'required|date',
+            ]);
+        }
+
+        try {
+            $location = BusinessLocation::where('business_id', $business_id)->findOrFail($request->input('location_id'));
+            $settlement_date = $request->input('settlement_date');
+            $reference_no = trim((string) $request->input('reference_no', ''));
+            $notes = trim((string) $request->input('notes', ''));
+
+            if ($settlement_type === 'amount') {
+                $settlement_amount = round((float) $request->input('settlement_amount'), 4);
+                $returned_qty = round(max(0.0, (float) $request->input('returned_quantity', 0)), 4);
+                $product = null;
+                $variation = null;
+                $unit_dp = 0.0;
+                $company_id = $request->input('company_id') ?: null;
+
+                if ($request->filled('product_id') && $request->filled('variation_id')) {
+                    $product = Product::where('business_id', $business_id)->find($request->input('product_id'));
+                    if ($product) {
+                        $variation = Variation::where('product_id', $product->id)->find($request->input('variation_id'));
+                        if (empty($company_id)) {
+                            $company_id = $product->company_id;
+                        }
+                        if ($variation) {
+                            $unit_dp = (! empty($variation->dp) && $variation->dp > 0)
+                                ? (float) $variation->dp
+                                : (float) ($variation->default_purchase_price ?? 0);
+
+                            if ($returned_qty > 0) {
+                                $total_free_given = floatval(DB::table('transaction_sell_lines as tsl')
+                                    ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                                    ->where('t.business_id', $business_id)
+                                    ->where('t.type', 'sell')
+                                    ->where('t.status', 'final')
+                                    ->where('tsl.variation_id', $variation->id)
+                                    ->sum('tsl.free_quantity') ?? 0);
+
+                                $total_already_returned = floatval(FreeGoodsSettlement::where('business_id', $business_id)
+                                    ->where('variation_id', $variation->id)
+                                    ->sum('returned_quantity') ?? 0);
+
+                                $pending_qty = max(0, $total_free_given - $total_already_returned);
+                                if ($returned_qty > $pending_qty + 0.0001) {
+                                    return response()->json([
+                                        'success' => false,
+                                        'msg' => 'Settled quantity (' . number_format($returned_qty, 2) . ') cannot exceed pending balance (' . number_format($pending_qty, 2) . ').'
+                                    ], 422);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                $ref = $reference_no !== '' ? $reference_no : ('FGA-' . date('YmdHis'));
+
+                $settlement = FreeGoodsSettlement::create([
+                    'business_id' => $business_id,
+                    'location_id' => $location->id,
+                    'company_id' => $company_id ?: null,
+                    'settlement_type' => 'amount',
+                    'product_id' => $product ? $product->id : null,
+                    'variation_id' => $variation ? $variation->id : null,
+                    'returned_quantity' => $returned_qty,
+                    'unit_dp' => $unit_dp,
+                    'total_value' => $settlement_amount,
+                    'settlement_amount' => $settlement_amount,
+                    'settlement_date' => $settlement_date,
+                    'reference_no' => $ref,
+                    'stock_transaction_id' => null,
+                    'notes' => $notes !== '' ? $notes : null,
+                    'created_by' => $user_id,
+                ]);
+
+                return response()->json([
+                    'success' => true,
+                    'msg' => 'Recorded Free Goods Amount reimbursement of ৳ ' . number_format($settlement_amount, 2) . ' — added to Total Inventory Value.',
+                    'settlement_id' => $settlement->id,
+                ]);
+            }
+
+            // Product Replacement Return (adds physical stock back to warehouse)
+            $product = Product::where('business_id', $business_id)->findOrFail($request->input('product_id'));
+            $variation = Variation::where('product_id', $product->id)->findOrFail($request->input('variation_id'));
+
+            $returned_qty = round((float) $request->input('returned_quantity'), 4);
+            $company_id = $request->input('company_id') ?: $product->company_id;
+
+            // Verify against pending claimable balance for this variation
+            $total_free_given = floatval(DB::table('transaction_sell_lines as tsl')
+                ->join('transactions as t', 'tsl.transaction_id', '=', 't.id')
+                ->where('t.business_id', $business_id)
+                ->where('t.type', 'sell')
+                ->where('t.status', 'final')
+                ->where('tsl.variation_id', $variation->id)
+                ->sum('tsl.free_quantity') ?? 0);
+
+            $total_already_returned = floatval(FreeGoodsSettlement::where('business_id', $business_id)
+                ->where('variation_id', $variation->id)
+                ->sum('returned_quantity') ?? 0);
+
+            $pending_qty = max(0, $total_free_given - $total_already_returned);
+
+            if ($returned_qty > $pending_qty + 0.0001) {
+                return response()->json([
+                    'success' => false,
+                    'msg' => 'Return quantity (' . number_format($returned_qty, 2) . ') cannot exceed pending Company Free Goods balance (' . number_format($pending_qty, 2) . ').'
+                ], 422);
+            }
+
+            $unit_dp = (! empty($variation->dp) && $variation->dp > 0)
+                ? (float) $variation->dp
+                : (float) ($variation->default_purchase_price ?? 0);
+            $total_value = round($returned_qty * $unit_dp, 4);
+
+            DB::beginTransaction();
+
+            // 1. Create opening_stock (sub_type = free_goods_return) transaction so FIFO lots & Stock Value (PP) restore cleanly without inflating Purchases or Supplier Due
+            $ref = $reference_no !== '' ? $reference_no : ('FGR-' . date('YmdHis'));
+            $stock_tx = Transaction::create([
+                'business_id' => $business_id,
+                'location_id' => $location->id,
+                'type' => 'opening_stock',
+                'sub_type' => 'free_goods_return',
+                'status' => 'received',
+                'payment_status' => 'paid',
+                'company_id' => $company_id ?: null,
+                'ref_no' => $ref,
+                'transaction_date' => $settlement_date . ' ' . date('H:i:s'),
+                'total_before_tax' => 0,
+                'final_total' => 0,
+                'additional_notes' => 'Company Free Goods Replacement Return' . ($notes !== '' ? (' - ' . $notes) : ''),
+                'created_by' => $user_id,
+            ]);
+
+            PurchaseLine::create([
+                'transaction_id' => $stock_tx->id,
+                'product_id' => $product->id,
+                'variation_id' => $variation->id,
+                'quantity' => $returned_qty,
+                'pp_without_discount' => $unit_dp,
+                'discount_percent' => 0,
+                'purchase_price' => $unit_dp,
+                'purchase_price_inc_tax' => $unit_dp,
+                'item_tax' => 0,
+                'quantity_sold' => 0,
+                'quantity_adjusted' => 0,
+                'quantity_returned' => 0,
+            ]);
+
+            // 2. Increase live warehouse stock in variation_location_details
+            if ($product->enable_stock == 1) {
+                $this->productUtil->updateProductQuantity(
+                    $location->id,
+                    $product->id,
+                    $variation->id,
+                    $returned_qty,
+                    0,
+                    null,
+                    false
+                );
+            }
+
+            // 3. Record settlement entry
+            $settlement = FreeGoodsSettlement::create([
+                'business_id' => $business_id,
+                'location_id' => $location->id,
+                'company_id' => $company_id ?: null,
+                'settlement_type' => 'product',
+                'product_id' => $product->id,
+                'variation_id' => $variation->id,
+                'returned_quantity' => $returned_qty,
+                'unit_dp' => $unit_dp,
+                'total_value' => $total_value,
+                'settlement_amount' => 0,
+                'settlement_date' => $settlement_date,
+                'reference_no' => $ref,
+                'stock_transaction_id' => $stock_tx->id,
+                'notes' => $notes !== '' ? $notes : null,
+                'created_by' => $user_id,
+            ]);
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'msg' => 'Received ' . number_format($returned_qty, 2) . ' ' . ($product->unit->short_name ?? 'Pcs') . ' of ' . $product->name . ' from Company and added back to warehouse stock.',
+                'settlement_id' => $settlement->id,
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('FreeGoodsReturn Error: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+            return response()->json([
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ], 500);
+        }
+    }
+
+    /**
+     * Reverse / delete a mistakenly recorded Free Goods Return settlement and revert its stock-in.
+     */
+    public function destroyFreeGoodsReturn($id)
+    {
+        if (! auth()->user()->can('sell.create') && ! auth()->user()->can('purchase.create') && ! auth()->user()->can('purchase.update') && ! auth()->user()->can('superadmin')) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $settlement = FreeGoodsSettlement::where('business_id', $business_id)->lockForUpdate()->findOrFail($id);
+
+            if (! empty($settlement->stock_transaction_id)) {
+                $pl = PurchaseLine::where('transaction_id', $settlement->stock_transaction_id)->first();
+                if ($pl && ((float) $pl->quantity_sold > 0 || (float) $pl->quantity_adjusted > 0 || (float) $pl->quantity_returned > 0)) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'msg' => 'Cannot delete this return because part of the restocked batch has already been sold.'
+                    ], 422);
+                }
+
+                $product = Product::find($settlement->product_id);
+                if ($product && $product->enable_stock == 1) {
+                    $this->productUtil->decreaseProductQuantity(
+                        $settlement->product_id,
+                        $settlement->variation_id,
+                        $settlement->location_id,
+                        (float) $settlement->returned_quantity
+                    );
+                }
+
+                PurchaseLine::where('transaction_id', $settlement->stock_transaction_id)->delete();
+                Transaction::where('id', $settlement->stock_transaction_id)->delete();
+            }
+
+            $is_amount = ($settlement->settlement_type === 'amount');
+            $settlement->delete();
+
+            DB::commit();
+
+            return response()->json([
+                'success' => true,
+                'msg' => $is_amount
+                    ? 'Free goods amount entry reversed and Total Inventory Value updated.'
+                    : 'Free goods return entry reversed and stock adjusted.'
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency('FreeGoodsReturn Delete Error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'msg' => __('messages.something_went_wrong')
+            ], 500);
+        }
+    }
+
+    /**
+     * SR / Market Additional Income (Over-Collection) Accounting Report
+     */
+    public function reportAdditionalIncome(Request $request)
+    {
+        if (! auth()->user()->can('sell.view') && ! auth()->user()->can('profit_loss_report.view') && ! auth()->user()->can('account.access') && ! auth()->user()->can('superadmin')) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        $business_id = request()->session()->get('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
+        $contact_id = $request->input('contact_id');
+        $location_id = $request->input('location_id');
+        $search = trim((string) $request->input('search', ''));
+        $preset = $request->input('preset', '');
+
+        if ($preset === 'today') {
+            $start_date = date('Y-m-d');
+            $end_date = date('Y-m-d');
+            $date_range = $start_date . ' ~ ' . $end_date;
+        } elseif ($preset === 'yesterday') {
+            $start_date = date('Y-m-d', strtotime('-1 day'));
+            $end_date = $start_date;
+            $date_range = $start_date . ' ~ ' . $end_date;
+        } elseif ($preset === 'all') {
+            $start_date = '2000-01-01';
+            $end_date = date('Y-m-d');
+            $date_range = '';
+        } else {
+            $parsed = $this->parseDateRange($request, date('Y-m-01'), date('Y-m-d'));
+            $start_date = $parsed['start_date'];
+            $end_date = $parsed['end_date'];
+            $date_range = $parsed['date_range'];
+        }
+
+        $customers = Contact::customersDropdown($business_id, false);
+        $locations = BusinessLocation::forDropdown($business_id, true);
+
+        $base_q = DB::table('transactions as t')
+            ->leftJoin('contacts as c', 't.contact_id', '=', 'c.id')
+            ->leftJoin('business_locations as bl', 't.location_id', '=', 'bl.id')
+            ->leftJoin('users as u', 't.created_by', '=', 'u.id')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('t.additional_income_amount', '>', 0);
+
+        if (! empty($contact_id)) {
+            $base_q->where('t.contact_id', $contact_id);
+        }
+        if (! empty($location_id)) {
+            $base_q->where('t.location_id', $location_id);
+        }
+        if ($search !== '') {
+            $base_q->where(function ($q) use ($search) {
+                $q->where('t.invoice_no', 'like', "%{$search}%")
+                  ->orWhere('c.name', 'like', "%{$search}%")
+                  ->orWhere('c.mobile', 'like', "%{$search}%")
+                  ->orWhere('t.additional_income_note', 'like', "%{$search}%");
+            });
+        }
+
+        // All-time & today KPIs (respecting location/contact filter)
+        $all_time_total = floatval((clone $base_q)->sum('t.additional_income_amount') ?? 0);
+        $today_total = floatval((clone $base_q)->whereDate('t.transaction_date', date('Y-m-d'))->sum('t.additional_income_amount') ?? 0);
+
+        // Period filtered query
+        $period_q = (clone $base_q)
+            ->whereDate('t.transaction_date', '>=', $start_date)
+            ->whereDate('t.transaction_date', '<=', $end_date);
+
+        // 1. Invoice-wise chronological ledger
+        $invoices = (clone $period_q)
+            ->select([
+                't.id',
+                't.invoice_no',
+                't.transaction_date',
+                't.contact_id',
+                'c.name as dsr_name',
+                'c.mobile as dsr_mobile',
+                'bl.name as location_name',
+                't.final_total',
+                't.additional_income_amount',
+                't.additional_income_note',
+                't.payment_status',
+                DB::raw("TRIM(CONCAT(COALESCE(u.first_name, ''), ' ', COALESCE(u.last_name, ''))) as created_by_name"),
+                DB::raw('(SELECT COALESCE(SUM(IF(tp.is_return = 1, -1 * tp.amount, tp.amount)), 0) FROM transaction_payments tp WHERE tp.transaction_id = t.id) as total_paid'),
+            ])
+            ->orderByDesc('t.transaction_date')
+            ->orderByDesc('t.id')
+            ->limit(500)
+            ->get();
+
+        // 2. SR / DSR-wise Summary
+        $sr_summary = (clone $period_q)
+            ->select([
+                't.contact_id',
+                'c.name as dsr_name',
+                'c.mobile as dsr_mobile',
+                DB::raw('COUNT(t.id) as invoice_count'),
+                DB::raw('SUM(GREATEST(0, t.final_total - COALESCE(t.additional_income_amount, 0))) as total_base_invoice'),
+                DB::raw('SUM(COALESCE(t.additional_income_amount, 0)) as total_additional_income'),
+                DB::raw('SUM(t.final_total) as total_final_invoice'),
+                DB::raw('MAX(t.transaction_date) as last_date'),
+            ])
+            ->groupBy('t.contact_id', 'c.name', 'c.mobile')
+            ->orderByDesc('total_additional_income')
+            ->get();
+
+        $period_total = floatval($invoices->sum('additional_income_amount'));
+        $period_count = $invoices->count();
+        $top_sr = $sr_summary->first();
+
+        $kpis = [
+            'today_total' => $today_total,
+            'period_total' => $period_total,
+            'period_count' => $period_count,
+            'all_time_total' => $all_time_total,
+            'top_sr_name' => $top_sr ? ($top_sr->dsr_name ?? 'N/A') : '—',
+            'top_sr_amount' => $top_sr ? floatval($top_sr->total_additional_income) : 0,
+        ];
+
+        return view('dealership.reports.additional_income', compact(
+            'customers',
+            'locations',
+            'contact_id',
+            'location_id',
+            'search',
+            'preset',
+            'start_date',
+            'end_date',
+            'date_range',
+            'invoices',
+            'sr_summary',
+            'kpis'
+        ));
     }
 }

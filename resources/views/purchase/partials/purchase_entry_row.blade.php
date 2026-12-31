@@ -1,6 +1,23 @@
 @foreach( $variations as $variation)
-    <tr @if(!empty($purchase_order_line)) data-purchase_order_id="{{$purchase_order_line->transaction_id}}" @endif @if(!empty($purchase_requisition_line)) data-purchase_requisition_id="{{$purchase_requisition_line->transaction_id}}" @endif>
-        <td><span class="sr_number"></span></td>
+    @php
+        $initial_qty_preview = isset($default_quantity) ? (float) $default_quantity : 1;
+        if (!empty($purchase_order_line)) {
+            $initial_qty_preview = (float) $purchase_order_line->quantity;
+        }
+        if (!empty($purchase_requisition_line)) {
+            $initial_qty_preview = (float) ($purchase_requisition_line->quantity - $purchase_requisition_line->po_quantity_purchased);
+        }
+        if (!empty($imported_data)) {
+            $initial_qty_preview = (float) $imported_data['quantity'];
+        }
+    @endphp
+    <tr class="{{ $initial_qty_preview > 0 ? 'purchase-row-active' : 'purchase-row-zero' }}" @if(!empty($purchase_order_line)) data-purchase_order_id="{{$purchase_order_line->transaction_id}}" @endif @if(!empty($purchase_requisition_line)) data-purchase_requisition_id="{{$purchase_requisition_line->transaction_id}}" @endif>
+        <td style="white-space: nowrap;">
+            <span class="sr_number"></span>
+            <button type="button" class="btn btn-xs btn-danger remove_purchase_entry_row" title="Remove this product row" style="padding: 0 5px; margin-left: 4px; line-height: 1.4;">
+                <i class="fa fa-trash" style="font-size: 10px;"></i>
+            </button>
+        </td>
         <td>
             {{ $product->name }} ({{$variation->sub_sku}})
             @if( $product->type == 'variable' )
@@ -33,7 +50,9 @@
                 $currency_precision = session('business.currency_precision', 2);
                 $quantity_precision = session('business.quantity_precision', 2);
 
-                $quantity_value = !empty($purchase_order_line) ? $purchase_order_line->quantity : 1;
+                $quantity_value = isset($default_quantity) ? $default_quantity : 1;
+
+                $quantity_value = !empty($purchase_order_line) ? $purchase_order_line->quantity : $quantity_value;
 
                 $quantity_value = !empty($purchase_requisition_line) ? $purchase_requisition_line->quantity - $purchase_requisition_line->po_quantity_purchased : $quantity_value;
                 $max_quantity = !empty($purchase_order_line) ? $purchase_order_line->quantity - $purchase_order_line->po_quantity_purchased : 0;
@@ -55,6 +74,19 @@
                     data-msg-max-value="{{__('lang_v1.max_quantity_quantity_allowed', ['quantity' => $max_quantity])}}" 
                 @endif
             >
+
+            @if(empty($is_purchase_order))
+            <div class="purchase-free-wrap" title="Free / Bonus Qty from Company (Added to Stock, ৳0 Supplier Cost)">
+                <span class="purchase-free-tag"><i class="fa fa-gift"></i> Free</span>
+                <input type="text"
+                    name="purchases[{{$row_count}}][free_quantity]"
+                    value="{{@format_quantity(0)}}"
+                    class="form-control input-sm purchase_free_quantity input_number"
+                    placeholder="0"
+                    data-rule-abs_digit={{$check_decimal}}
+                    data-msg-abs_digit="{{__('lang_v1.decimal_value_not_allowed')}}">
+            </div>
+            @endif
 
 
             <input type="hidden" class="base_unit_cost" value="{{$variation->default_purchase_price}}">
@@ -231,7 +263,11 @@
         @endif
         <?php $row_count++ ;?>
 
-        <td><i class="fa fa-times remove_purchase_entry_row text-danger" title="Remove" style="cursor:pointer;"></i></td>
+        <td>
+            <button type="button" class="btn btn-xs btn-danger remove_purchase_entry_row" title="Remove this product row">
+                <i class="fa fa-trash"></i>
+            </button>
+        </td>
     </tr>
 @endforeach
 

@@ -12,6 +12,7 @@
         <th>{{ __('sale.unit_price') }}</th>
         <th>Products Return</th>
         <th>Final Sold</th>
+        <th>Free Qty</th>
         @if(!empty($pos_settings['inline_service_staff']))
             <th>
                 @lang('restaurant.service_staff')
@@ -104,6 +105,14 @@
                     {{@format_quantity($sold_qty)}}
                 @else
                     <span class="display_currency" data-currency_symbol="false" data-is_quantity="true">{{ $sold_qty }}</span>
+                @endif
+            </td>
+            <td>
+                @php $free_qty_line = (float)($sell_line->free_quantity ?? 0); @endphp
+                @if($free_qty_line > 0)
+                    <span class="label bg-green" style="font-size: 11px;">+{{ @format_quantity($free_qty_line) }}</span>
+                @else
+                    <span class="text-muted">0</span>
                 @endif
             </td>
             @if(empty($for_ledger))

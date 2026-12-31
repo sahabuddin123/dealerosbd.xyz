@@ -184,7 +184,7 @@
     <!-- Accounting Notice -->
     <div class="alert alert-info no-print" style="background-color: #eff6ff !important; border: 1px solid #93c5fd !important; color: #1e3a8a !important; padding: 10px 16px;">
         <i class="fa fa-check-circle text-primary"></i> <strong>Dealership True Profit Architecture:</strong>
-        <strong>Company Discounts</strong> and <strong>Damages</strong> are reimbursed by the Principal (Company Subsidies / Credit Notes). They are added back to dealer revenue realization, preventing false losses on subsidized promotional sales!
+        <strong>Company Trade Discounts</strong> are reimbursed by the Principal (Company Subsidies) and added back to realized revenue. <strong>Damage Amounts</strong> are excluded from Profit and added to <strong>Stock Value (By Purchase Price)</strong> as Stock Capital.
     </div>
 
     @php

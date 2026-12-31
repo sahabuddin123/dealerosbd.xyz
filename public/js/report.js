@@ -1781,6 +1781,7 @@ function show_child_payments(rowData) {
 function get_stock_value() {
     var loader = __fa_awesome();
     $('#closing_stock_by_pp').html(loader);
+    $('#closing_stock_by_pp_breakdown').hide().text('');
     $('#closing_stock_by_sp').html(loader);
     $('#potential_profit').html(loader);
     $('#profit_margin').html(loader);
@@ -1796,6 +1797,22 @@ function get_stock_value() {
         data: data,
         success: function(data) {
             $('#closing_stock_by_pp').text(__currency_trans_from_en(data.closing_stock_by_pp));
+            var dmgCap = parseFloat(data.damage_capital || 0);
+            var fgCap = parseFloat(data.free_goods_amount_capital || 0);
+            if (dmgCap > 0 || fgCap > 0) {
+                var parts = ['Stock: <strong>' + __currency_trans_from_en(data.closing_stock_by_pp_base) + '</strong>'];
+                if (dmgCap > 0) {
+                    parts.push('Damage Capital: <strong style="color:#d97706;">' + __currency_trans_from_en(dmgCap) + '</strong>');
+                }
+                if (fgCap > 0) {
+                    parts.push('Free Goods Amt: <strong style="color:#059669;">' + __currency_trans_from_en(fgCap) + '</strong>');
+                }
+                $('#closing_stock_by_pp_breakdown')
+                    .html(parts.join(' + '))
+                    .show();
+            } else {
+                $('#closing_stock_by_pp_breakdown').hide().text('');
+            }
             $('#closing_stock_by_sp').text(__currency_trans_from_en(data.closing_stock_by_sp));
             $('#potential_profit').text(__currency_trans_from_en(data.potential_profit));
             $('#profit_margin').text(__currency_trans_from_en(data.profit_margin, false));

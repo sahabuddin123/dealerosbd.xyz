@@ -2,6 +2,11 @@
 	$common_settings = session()->get('business.common_settings');
 	$multiplier = 1;
 	$action = !empty($action) ? $action : '';
+	if (!isset($product->quantity_ordered) || $product->quantity_ordered === '' || $product->quantity_ordered === null) {
+		$product->quantity_ordered = 1;
+	}
+	$init_free_qty = isset($product->free_quantity) ? (float)$product->free_quantity : 0;
+	$is_zero_qty_row = ((float)$product->quantity_ordered <= 0 && $init_free_qty <= 0);
 @endphp
 
 @foreach($sub_units as $key => $value)
@@ -12,12 +17,12 @@
 	@endif
 @endforeach
 
-<tr class="product_row pos-product-item-row" data-row_index="{{$row_count}}" @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif>
+<tr class="product_row pos-product-item-row {{ $is_zero_qty_row ? 'pos-row-zero' : 'pos-row-active' }}" data-row_index="{{$row_count}}" @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif>
 	@if(!empty($is_serial_no))
 		<td class="serial_no" style="display: none;"></td>
 	@endif
 	<td colspan="10" class="pos-cart-row-cell" style="padding: 0 !important; border: none !important;">
-		<div class="pos-cart-card">
+		<div class="pos-cart-card {{ $is_zero_qty_row ? 'pos-row-zero' : 'pos-row-active' }}">
 			@php
 				$hide_tax = 'hide';
 				if(session()->get('business.enable_inline_tax') == 1){
@@ -76,10 +81,10 @@
 					}
 				}
 
-				$max_qty_rule = $max_quantity;
+				$max_qty_rule = max(0, (float)$max_quantity);
 				$max_qty_msg = __('validation.custom-messages.quantity_not_available', ['qty'=> $formatted_max_quantity, 'unit' => $product->unit ]);
 
-				if(empty($product->quantity_ordered)) {
+				if(!isset($product->quantity_ordered) || $product->quantity_ordered === '' || $product->quantity_ordered === null) {
 					$product->quantity_ordered = 1;
 				}
 
@@ -105,6 +110,7 @@
 				}
 
 				$existing_return = isset($product->return_quantity) ? (float)$product->return_quantity : (isset($product->quantity_returned) ? (float)$product->quantity_returned : 0);
+				$existing_free = isset($product->free_quantity) ? (float)$product->free_quantity : 0;
 				$existing_sold = max(0, (float)$product->quantity_ordered - $existing_return);
 				$subtotal_type = !empty($pos_settings['is_pos_subtotal_editable']) ? 'text' : 'hidden';
 				$initial_subtotal = $existing_sold * $unit_price_inc_tax;
@@ -165,13 +171,13 @@
 				</div>
 			</div>
 
-			<!-- 2. QTY Stepper Column -->
+			<!-- 2. QTY Stepper + Free Qty Column -->
 			<div class="pos-cart-col pos-cart-col-qty">
 				<div class="pos-stepper input-number">
 					<button type="button" class="btn-stepper quantity-down" title="Decrease">
 						<i class="fa fa-minus"></i>
 					</button>
-					<input type="text" data-min="1" 
+					<input type="text" data-min="0" 
 						class="form-control pos_quantity input_number mousetrap input_quantity" 
 						value="{{@format_quantity($product->quantity_ordered)}}" 
 						name="products[{{$row_count}}][quantity]" 
@@ -193,6 +199,15 @@
 					<button type="button" class="btn-stepper quantity-up" title="Increase">
 						<i class="fa fa-plus"></i>
 					</button>
+				</div>
+				<div class="pos-free-qty-wrap {{ $existing_free > 0 ? 'has-free' : '' }}" title="Free / Bonus Qty (Company Returnable — Deducted from Stock, ৳0 to Customer)">
+					<span class="pos-free-tag"><i class="fa fa-gift"></i> Free</span>
+					<input type="text"
+						name="products[{{$row_count}}][free_quantity]"
+						class="form-control pos_free_quantity input_number"
+						value="{{ @format_quantity($existing_free) }}"
+						data-decimal="{{ $allow_decimal ? 1 : 0 }}"
+						placeholder="0">
 				</div>
 			</div>
 
@@ -317,11 +332,27 @@
 
 				var qtyInput = row.querySelector('.pos_quantity');
 				var retInput = row.querySelector('.pos_return_quantity');
+				var freeInput = row.querySelector('.pos_free_quantity');
 				var qty = parseNumber(qtyInput ? qtyInput.value : 0);
+				if (qty < 0) qty = 0;
 				var ret = parseNumber(retInput ? retInput.value : 0);
 				if (ret < 0) ret = 0;
 				if (ret > qty) ret = qty;
 				var sold = Math.max(0, qty - ret);
+
+				var freeQty = parseNumber(freeInput ? freeInput.value : 0);
+				if (freeQty < 0) {
+					freeQty = 0;
+					if (freeInput) freeInput.value = '0';
+				}
+				var freeWrap = row.querySelector('.pos-free-qty-wrap');
+				if (freeWrap) {
+					if (freeQty > 0) {
+						freeWrap.classList.add('has-free');
+					} else {
+						freeWrap.classList.remove('has-free');
+					}
+				}
 
 				var soldHidden = row.querySelector('.pos_sold_quantity_hidden');
 				var soldDisplay = row.querySelector('.pos_sold_quantity_display');

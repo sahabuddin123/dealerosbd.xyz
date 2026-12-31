@@ -59,6 +59,14 @@
                 style="background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.25); color: #fff; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='rgba(255,255,255,0.25)'" onmouseout="this.style.background='rgba(255,255,255,0.12)'">
                 <i class="fa fa-file-invoice-dollar text-green" style="color: #4ade80;"></i> Principal Claims Statement
             </a>
+            <a href="{{ action([\App\Http\Controllers\DealershipController::class, 'reportFreeGoods']) }}" 
+                style="background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.25); color: #fff; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='rgba(255,255,255,0.25)'" onmouseout="this.style.background='rgba(255,255,255,0.12)'">
+                <i class="fa fa-gift" style="color: #34d399;"></i> Free Goods Claims
+            </a>
+            <a href="{{ action([\App\Http\Controllers\DealershipController::class, 'reportAdditionalIncome']) }}" 
+                style="background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.25); color: #fff; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='rgba(255,255,255,0.25)'" onmouseout="this.style.background='rgba(255,255,255,0.12)'">
+                <i class="fa fa-plus-circle" style="color: #4ade80;"></i> SR Additional Income
+            </a>
             <a href="{{ action([\App\Http\Controllers\DealershipController::class, 'reportCompanyProfitability']) }}" 
                 style="background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.25); color: #fff; padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: all 0.2s;" onmouseover="this.style.background='rgba(255,255,255,0.25)'" onmouseout="this.style.background='rgba(255,255,255,0.12)'">
                 <i class="fa fa-chart-line text-blue" style="color: #60a5fa;"></i> Company Profitability Matrix
@@ -163,7 +171,19 @@
                         </div>
                         <h2 class="tw-text-2xl tw-font-black tw-text-indigo-700 tw-mt-2 tw-mb-1 font-mono" style="margin: 6px 0 2px 0; color: #4f46e5;">৳ {{ number_format($total_stock_dp_value ?? 0, 2) }}</h2>
                         <div class="tw-flex tw-items-center tw-justify-between tw-text-xs tw-text-gray-500 tw-mt-1">
-                            <span><i class="fa fa-boxes text-indigo"></i> Total Principal Stock in Hand</span>
+                            @if(($damage_capital ?? 0) > 0 || ($free_goods_amount_capital ?? 0) > 0)
+                                <span style="font-size: 11px;">
+                                    Stock: <strong>৳ {{ number_format($base_stock_dp_value ?? 0, 2) }}</strong>
+                                    @if(($damage_capital ?? 0) > 0)
+                                        + Damage: <strong style="color:#d97706;">৳ {{ number_format($damage_capital, 2) }}</strong>
+                                    @endif
+                                    @if(($free_goods_amount_capital ?? 0) > 0)
+                                        + Free Amt: <strong style="color:#059669;">৳ {{ number_format($free_goods_amount_capital, 2) }}</strong>
+                                    @endif
+                                </span>
+                            @else
+                                <span><i class="fa fa-boxes text-indigo"></i> Total Principal Stock in Hand</span>
+                            @endif
                             <a href="{{ action([\App\Http\Controllers\DealershipController::class, 'reportCompanyStock']) }}" class="tw-text-indigo-600 tw-font-semibold hover:tw-underline">Stock Valuation &rarr;</a>
                         </div>
                     </div>
@@ -197,7 +217,7 @@
                     <div>
                         <strong style="font-size: 13.5px;">Dealership Subsidies & Principal Claims Architecture:</strong>
                         <p style="margin: 2px 0 0 0; font-size: 12px; color: #1e40af;">
-                            Company Trade Discounts and Damaged Products are <strong>100% Principal Receivables</strong>. They are reimbursed by the Principal Company via Credit Note or Product Replacement.
+                            <strong>Company Trade Discounts</strong> are recovered from Principal into Profit, while <strong>Damaged Products</strong> are added to <strong>Stock Value (By Purchase Price)</strong> as Stock Capital (excluded from Profit).
                         </p>
                     </div>
                 </div>

@@ -70,21 +70,40 @@ class AccountReportsController extends Controller
             $account_details = $this->getAccountBalance($business_id, $end_date, 'others', $location_id);
             // $capital_account_details = $this->getAccountBalance($business_id, $end_date, 'capital');
 
-            //Get Closing stock
+            //Get Closing stock (By Purchase Price + Unsettled Damage Capital)
             $permitted_locations = auth()->user()->permitted_locations();
             
-            $closing_stock = $this->transactionUtil->getOpeningClosingStock(
+            $closing_stock_base = floatval($this->transactionUtil->getOpeningClosingStock(
+                $business_id,
+                $end_date,
+                $location_id,
+                false,
+                false,
+                [],
+                $permitted_locations
+            ) ?? 0);
+            $damage_capital = $this->transactionUtil->getUnsettledDamageCapital(
                 $business_id,
                 $end_date,
                 $location_id,
                 $permitted_locations
             );
+            $free_goods_amount_capital = $this->transactionUtil->getFreeGoodsAmountCapital(
+                $business_id,
+                $end_date,
+                $location_id,
+                $permitted_locations
+            );
+            $closing_stock = $closing_stock_base + $damage_capital + $free_goods_amount_capital;
 
             $output = [
                 'supplier_due' => $purchase_details['purchase_due'],
                 'customer_due' => $sell_details['invoice_due'] - $sell_return_details['total_sell_return_inc_tax'],
                 'account_balances' => $account_details,
                 'closing_stock' => $closing_stock,
+                'closing_stock_base' => $closing_stock_base,
+                'damage_capital' => $damage_capital,
+                'free_goods_amount_capital' => $free_goods_amount_capital,
                 'capital_account_details' => null,
             ];
 

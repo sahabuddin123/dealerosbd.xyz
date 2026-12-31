@@ -33,7 +33,7 @@ class AppServiceProvider extends ServiceProvider
         set_time_limit(0);
 
         if (config('app.debug')) {
-            error_reporting(E_ALL & ~E_USER_DEPRECATED);
+            error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
         } else {
             error_reporting(0);
         }

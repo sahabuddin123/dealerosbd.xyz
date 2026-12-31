@@ -129,6 +129,8 @@ class TransactionUtil extends Util
             'service_custom_field_6' => ! empty($input['service_custom_field_6']) ? $input['service_custom_field_6'] : null,
             'round_off_amount' => ! empty($input['round_off_amount']) ? $input['round_off_amount'] : 0,
             'products_damage_amount' => ! empty($input['products_damage_amount']) ? ($uf_data ? $this->num_uf($input['products_damage_amount']) : $input['products_damage_amount']) : 0,
+            'additional_income_amount' => ! empty($input['additional_income_amount']) ? max(0, ($uf_data ? $this->num_uf($input['additional_income_amount']) : $input['additional_income_amount'])) : 0,
+            'additional_income_note' => ! empty($input['additional_income_note']) ? trim($input['additional_income_note']) : null,
             
             'company_discount_amount' => ! empty($input['company_discount_amount']) ? ($uf_data ? $this->num_uf($input['company_discount_amount']) : $input['company_discount_amount']) : 0,
             'company_discount_type' => ! empty($input['company_discount_type']) ? $input['company_discount_type'] : 'fixed',
@@ -257,6 +259,8 @@ class TransactionUtil extends Util
             'service_custom_field_6' => ! empty($input['service_custom_field_6']) ? $input['service_custom_field_6'] : null,
             'round_off_amount' => ! empty($input['round_off_amount']) ? $input['round_off_amount'] : 0,
             'products_damage_amount' => ! empty($input['products_damage_amount']) ? ($uf_data ? $this->num_uf($input['products_damage_amount']) : $input['products_damage_amount']) : 0,
+            'additional_income_amount' => ! empty($input['additional_income_amount']) ? max(0, ($uf_data ? $this->num_uf($input['additional_income_amount']) : $input['additional_income_amount'])) : 0,
+            'additional_income_note' => ! empty($input['additional_income_note']) ? trim($input['additional_income_note']) : null,
             'company_discount_amount' => ! empty($input['company_discount_amount']) ? ($uf_data ? $this->num_uf($input['company_discount_amount']) : $input['company_discount_amount']) : 0,
             'company_discount_type' => ! empty($input['company_discount_type']) ? $input['company_discount_type'] : 'fixed',
             'company_discount_value' => isset($input['company_discount_value']) ? ($uf_data ? $this->num_uf($input['company_discount_value']) : $input['company_discount_value']) : 0,
@@ -381,12 +385,16 @@ class TransactionUtil extends Util
                     }
                 }
 
+                $uf_return_qty = ! empty($product['return_quantity']) ? ($uf_data ? $this->num_uf($product['return_quantity']) : $product['return_quantity']) * $multiplier : 0;
+                $uf_free_qty = ! empty($product['free_quantity']) ? max(0, ($uf_data ? $this->num_uf($product['free_quantity']) : $product['free_quantity']) * $multiplier) : 0;
+
                 $line = [
                     'product_id' => $product['product_id'],
                     'variation_id' => $product['variation_id'],
                     'quantity' => $uf_quantity * $multiplier,
-                    'quantity_returned' => ! empty($product['return_quantity']) ? $this->num_uf($product['return_quantity']) : 0,
-                    'sold_quantity' => (! empty($product['quantity']) ? ($uf_quantity * $multiplier) : 0) - (! empty($product['return_quantity']) ? $this->num_uf($product['return_quantity']) : 0),
+                    'quantity_returned' => $uf_return_qty,
+                    'sold_quantity' => max(0, ($uf_quantity * $multiplier) - $uf_return_qty),
+                    'free_quantity' => $uf_free_qty,
                     'unit_price_before_discount' => $unit_price_before_discount,
                     'unit_price' => $unit_price,
                     'line_discount_type' => ! empty($product['line_discount_type']) ? $product['line_discount_type'] : null,
@@ -578,14 +586,16 @@ class TransactionUtil extends Util
 
         $old_qty = $sell_line->quantity;
         $old_return = (float)($sell_line->quantity_returned ?? 0);
+        $old_free = (float)($sell_line->free_quantity ?? 0);
         $edit_ids[] = $product['transaction_sell_lines_id'];
-        //Adjust quanity based on sold qty (quantity - quantity_returned)
-        $new_return = ! empty($product['return_quantity']) ? $this->num_uf($product['return_quantity']) * $multiplier : 0;
+        //Adjust quantity based on total stock out: (quantity - quantity_returned) + free_quantity
+        $new_return = ! empty($product['return_quantity']) ? ($uf_data ? $this->num_uf($product['return_quantity']) : $product['return_quantity']) * $multiplier : 0;
+        $new_free = ! empty($product['free_quantity']) ? max(0, ($uf_data ? $this->num_uf($product['free_quantity']) : $product['free_quantity']) * $multiplier) : 0;
         if ($status_before != 'draft') {
-            $new_qty = $this->num_uf($product['quantity']) * $multiplier;
-            $old_sold = $sell_line->quantity - $old_return;
-            $new_sold = $new_qty - $new_return;
-            $difference = $old_sold - $new_sold;
+            $new_qty = ($uf_data ? $this->num_uf($product['quantity']) : $product['quantity']) * $multiplier;
+            $old_stock_out = max(0, $sell_line->quantity - $old_return) + $old_free;
+            $new_stock_out = max(0, $new_qty - $new_return) + $new_free;
+            $difference = $old_stock_out - $new_stock_out;
             $this->adjustQuantity($location_id, $product['product_id'], $product['variation_id'], $difference);
         }
 
@@ -617,7 +627,8 @@ class TransactionUtil extends Util
             'variation_id' => $product['variation_id'],
             'quantity' => $uf_data ? $this->num_uf($product['quantity']) * $multiplier : $product['quantity'] * $multiplier,
             'quantity_returned' => $new_return,
-            'sold_quantity' => ($uf_data ? $this->num_uf($product['quantity']) * $multiplier : $product['quantity'] * $multiplier) - $new_return,
+            'sold_quantity' => max(0, ($uf_data ? $this->num_uf($product['quantity']) * $multiplier : $product['quantity'] * $multiplier) - $new_return),
+            'free_quantity' => $new_free,
             'unit_price_before_discount' => $unit_price_before_discount,
             'unit_price' => $unit_price,
             'line_discount_type' => ! empty($product['line_discount_type']) ? $product['line_discount_type'] : null,
@@ -678,8 +689,8 @@ class TransactionUtil extends Util
 
             foreach ($sell_lines as $line) {
                 if ($adjust_qty) {
-                    $sold_qty = $line->quantity - ($line->quantity_returned ?? 0);
-                    $this->adjustQuantity($location_id, $line->product_id, $line->variation_id, $sold_qty);
+                    $stock_out = max(0, $line->quantity - ($line->quantity_returned ?? 0)) + (float)($line->free_quantity ?? 0);
+                    $this->adjustQuantity($location_id, $line->product_id, $line->variation_id, $stock_out);
                 }
 
                 //Update purchase order line quantity received
@@ -1760,10 +1771,16 @@ class TransactionUtil extends Util
         $output['products_damage_amount'] = $this->num_f($damage_raw, $show_currency, $business_details);
         $output['products_damage_label'] = '(-) Damage Amount';
 
-        // 5. Total Payable = Subtotal - Dealer Disc - Co Disc - Damage
+        // 4b. Additional Income (SR Extra Collection)
+        $additional_income_raw = floatval($transaction->additional_income_amount ?? 0);
+        $output['additional_income_amount_raw'] = $additional_income_raw;
+        $output['additional_income_amount'] = $this->num_f($additional_income_raw, $show_currency, $business_details);
+        $output['additional_income_note'] = $transaction->additional_income_note ?? '';
+
+        // 5. Total Payable = Subtotal - Dealer Disc - Co Disc - Damage + Additional Income
         $total_payable_raw = floatval($transaction->final_total);
         if ($total_payable_raw == 0 && $gross_lines_sum > 0) {
-            $total_payable_raw = max(0, $subtotal - $dealer_disc_money - $co_disc_money - $damage_raw);
+            $total_payable_raw = max(0, $subtotal - $dealer_disc_money - $co_disc_money - $damage_raw + $additional_income_raw);
         }
         $output['total_payable_raw'] = $total_payable_raw;
         $output['total_payable'] = $this->num_f($total_payable_raw, $show_currency, $business_details);
@@ -2331,10 +2348,13 @@ class TransactionUtil extends Util
 
             $line_array['total_line_discount'] = $this->num_f($line_array['line_discount_uf'] * $line_array['quantity_uf'], false, $business_details);
 
-            // Add quantity_returned and sold_quantity
+            // Add quantity_returned, sold_quantity, and free_quantity
             $line_array['quantity_returned'] = $line->quantity_returned ?? 0;
             $line_array['sold_quantity'] = $line->sold_quantity ?? ($line->quantity - ($line->quantity_returned ?? 0));
             $line_array['sold_quantity_uf'] = $line->sold_quantity ?? ($line->quantity - ($line->quantity_returned ?? 0));
+            $free_qty_display = floatval($line->free_quantity ?? 0) / $base_unit_multiplier;
+            $line_array['free_quantity'] = $this->num_f($free_qty_display, false, $business_details, true);
+            $line_array['free_quantity_uf'] = $free_qty_display;
 
             if ($il->show_brand == 1) {
                 $line_array['brand'] = ! empty($brand->name) ? $brand->name : '';
@@ -3510,7 +3530,7 @@ class TransactionUtil extends Util
             $query->whereIn('transactions.type', ['purchase', 'purchase_transfer',
                     'opening_stock', 'production_purchase', ])
                 ->where('transactions.status', 'received')
-                ->whereRaw("( $qty_sum_query ) < PL.quantity")
+                ->whereRaw("( $qty_sum_query ) < (PL.quantity + COALESCE(PL.free_quantity, 0))")
                 ->where('PL.product_id', $line->product_id)
                 ->where('PL.variation_id', $line->variation_id);
 
@@ -3543,7 +3563,7 @@ class TransactionUtil extends Util
 
             $rows = $query->select(
                 'PL.id as purchase_lines_id',
-                DB::raw("(PL.quantity - ( $qty_sum_query )) AS quantity_available"),
+                DB::raw("((PL.quantity + COALESCE(PL.free_quantity, 0)) - ( $qty_sum_query )) AS quantity_available"),
                 'PL.quantity_sold as quantity_sold',
                 'PL.quantity_adjusted as quantity_adjusted',
                 'PL.quantity_returned as quantity_returned',
@@ -3554,9 +3574,9 @@ class TransactionUtil extends Util
             $purchase_sell_map = [];
 
             //Iterate over the rows, assign the purchase line to sell lines.
-            // For sales, only map the net sold quantity (quantity - quantity_returned) to avoid corrupting purchase lots
+            // For sales, map net sold quantity PLUS free/bonus quantity so purchase lots match actual stock out
             $qty_selling = ($mapping_type == 'purchase') 
-                ? max(0, $line->quantity - (float)($line->quantity_returned ?? 0))
+                ? (max(0, $line->quantity - (float)($line->quantity_returned ?? 0)) + (float)($line->free_quantity ?? 0))
                 : $line->quantity;
             foreach ($rows as $k => $row) {
                 $qty_allocated = 0;
@@ -3799,13 +3819,14 @@ class TransactionUtil extends Util
                         ->select(DB::raw('SUM(quantity) AS quantity'))
                         ->first();
 
-                    $net_line_quantity = max(0, $line->quantity - (float)($line->quantity_returned ?? 0));
+                    $net_line_quantity = max(0, $line->quantity - (float)($line->quantity_returned ?? 0)) + (float)($line->free_quantity ?? 0);
                     if ($total_sold_entry->quantity != $net_line_quantity) {
                         if ($net_line_quantity > $total_sold_entry->quantity) {
                             //If quantity is increased add it to new sell lines by decreasing tsp_quantity
                             $line_temp = clone $line;
                             $line_temp->quantity = $net_line_quantity - $total_sold_entry->quantity;
                             $line_temp->quantity_returned = 0;
+                            $line_temp->free_quantity = 0;
                             $new_sell_lines[] = $line_temp;
                         } elseif ($net_line_quantity < $total_sold_entry->quantity) {
                             $decrement_qty = $total_sold_entry->quantity - $net_line_quantity;
@@ -4152,7 +4173,7 @@ class TransactionUtil extends Util
         }
 
         $query->select(
-            DB::raw("SUM((purchase_lines.quantity - purchase_lines.quantity_returned - purchase_lines.quantity_adjusted -
+            DB::raw("SUM(((purchase_lines.quantity + COALESCE(purchase_lines.free_quantity, 0)) - purchase_lines.quantity_returned - purchase_lines.quantity_adjusted -
                             (SELECT COALESCE(SUM(tspl.quantity - tspl.qty_returned), 0) FROM 
                             transaction_sell_lines_purchase_lines AS tspl
                             JOIN transaction_sell_lines as tsl ON 
@@ -4178,6 +4199,154 @@ class TransactionUtil extends Util
         $details = $query->first();
 
         return $details->stock;
+    }
+
+    /**
+     * Returns unsettled damage amount (Stock Capital recoverable from Company) up to $end_date.
+     * Damage deductions on customer invoices are treated as Stock Capital (added to Stock Value
+     * by Purchase Price) rather than Profit or Loss. Any already-settled damage claims or purchase
+     * adjustments are subtracted so settled capital is never double-counted.
+     *
+     * @param  int  $business_id
+     * @param  string|null  $end_date
+     * @param  int|null  $location_id
+     * @param  array|string|null  $permitted_locations
+     * @param  int|null  $user_id
+     * @param  int|null  $company_id
+     * @return float
+     */
+    public function getUnsettledDamageCapital($business_id, $end_date = null, $location_id = null, $permitted_locations = null, $user_id = null, $company_id = null)
+    {
+        static $schema_cache = [];
+
+        $tx_query = DB::table('transactions as t')
+            ->where('t.business_id', $business_id)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->where('t.products_damage_amount', '>', 0);
+
+        if (! empty($end_date)) {
+            $tx_query->whereDate('t.transaction_date', '<=', $end_date);
+        }
+        if (! empty($location_id)) {
+            $tx_query->where('t.location_id', $location_id);
+        }
+        if (! empty($permitted_locations) && $permitted_locations != 'all') {
+            $tx_query->whereIn('t.location_id', $permitted_locations);
+        }
+        if (! empty($user_id)) {
+            $tx_query->where('t.created_by', $user_id);
+        }
+        if (! empty($company_id)) {
+            $tx_query->where('t.company_id', $company_id);
+        }
+
+        $total_damage = floatval($tx_query->sum('t.products_damage_amount') ?? 0);
+
+        if ($total_damage <= 0) {
+            return 0.0;
+        }
+
+        if (! array_key_exists('dealership_claims', $schema_cache)) {
+            $schema_cache['dealership_claims'] = \Illuminate\Support\Facades\Schema::hasTable('dealership_claims');
+        }
+        $settled_claims = 0.0;
+        if ($schema_cache['dealership_claims']) {
+            $claims_q = DB::table('dealership_claims as dc')
+                ->leftJoin('transactions as t', 'dc.transaction_id', '=', 't.id')
+                ->where('dc.business_id', $business_id)
+                ->where('dc.claim_type', 'damage')
+                ->whereNull('dc.deleted_at')
+                ->where('dc.settled_amount', '>', 0);
+
+            if (! empty($end_date)) {
+                $claims_q->whereRaw('DATE(COALESCE(dc.settlement_date, dc.claim_date, t.transaction_date)) <= ?', [$end_date]);
+            }
+            if (! empty($location_id)) {
+                $claims_q->where('t.location_id', $location_id);
+            }
+            if (! empty($permitted_locations) && $permitted_locations != 'all') {
+                $claims_q->whereIn('t.location_id', $permitted_locations);
+            }
+            if (! empty($user_id)) {
+                $claims_q->where('t.created_by', $user_id);
+            }
+            if (! empty($company_id)) {
+                $claims_q->where('dc.company_id', $company_id);
+            }
+
+            $settled_claims = floatval($claims_q->sum('dc.settled_amount') ?? 0);
+        }
+
+        if (! array_key_exists('damage_recoverable_adjustments', $schema_cache)) {
+            $schema_cache['damage_recoverable_adjustments'] = \Illuminate\Support\Facades\Schema::hasTable('damage_recoverable_adjustments')
+                && \Illuminate\Support\Facades\Schema::hasTable('damage_recoverables');
+        }
+        $adjusted_recoverables = 0.0;
+        if ($schema_cache['damage_recoverable_adjustments']) {
+            $adj_q = DB::table('damage_recoverable_adjustments as dra')
+                ->join('damage_recoverables as dr', 'dr.id', '=', 'dra.damage_recoverable_id')
+                ->leftJoin('transactions as t', 'dr.transaction_id', '=', 't.id')
+                ->where('dr.business_id', $business_id);
+
+            if (! empty($end_date)) {
+                $adj_q->whereDate('dra.adjustment_date', '<=', $end_date);
+            }
+            if (! empty($location_id)) {
+                $adj_q->where('t.location_id', $location_id);
+            }
+            if (! empty($permitted_locations) && $permitted_locations != 'all') {
+                $adj_q->whereIn('t.location_id', $permitted_locations);
+            }
+            if (! empty($user_id)) {
+                $adj_q->where('t.created_by', $user_id);
+            }
+            if (! empty($company_id)) {
+                $adj_q->where('t.company_id', $company_id);
+            }
+
+            $adjusted_recoverables = floatval($adj_q->sum('dra.adjusted_amount') ?? 0);
+        }
+
+        return max(0.0, $total_damage - $settled_claims - $adjusted_recoverables);
+    }
+
+    /**
+     * Returns cumulative Company Free Goods Cash / Amount reimbursements recorded in free_goods_settlements
+     * (settlement_type = 'amount'), which add to Total Inventory Value (Stock Value by Purchase Price)
+     * rather than trading profit.
+     */
+    public function getFreeGoodsAmountCapital($business_id, $end_date = null, $location_id = null, $permitted_locations = null, $company_id = null)
+    {
+        static $has_table_cols = null;
+        if ($has_table_cols === null) {
+            $has_table_cols = \Illuminate\Support\Facades\Schema::hasTable('free_goods_settlements')
+                && \Illuminate\Support\Facades\Schema::hasColumn('free_goods_settlements', 'settlement_type')
+                && \Illuminate\Support\Facades\Schema::hasColumn('free_goods_settlements', 'settlement_amount');
+        }
+        if (! $has_table_cols) {
+            return 0.0;
+        }
+
+        $q = DB::table('free_goods_settlements')
+            ->where('business_id', $business_id)
+            ->where('settlement_type', 'amount')
+            ->where('settlement_amount', '>', 0);
+
+        if (! empty($end_date)) {
+            $q->whereDate('settlement_date', '<=', $end_date);
+        }
+        if (! empty($location_id)) {
+            $q->where('location_id', $location_id);
+        }
+        if (! empty($permitted_locations) && $permitted_locations != 'all') {
+            $q->whereIn('location_id', $permitted_locations);
+        }
+        if (! empty($company_id)) {
+            $q->where('company_id', $company_id);
+        }
+
+        return floatval($q->sum('settlement_amount') ?? 0);
     }
 
     /**
@@ -4368,12 +4537,12 @@ class TransactionUtil extends Util
             $query->whereNotNull('purchase_lines.lot_number');
         }
         if ($exclude_empty_lot) {
-            $query->whereRaw('(purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned) < purchase_lines.quantity');
+            $query->whereRaw('(purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned) < (purchase_lines.quantity + COALESCE(purchase_lines.free_quantity, 0))');
         } else {
-            $query->whereRaw('(purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned) <= purchase_lines.quantity');
+            $query->whereRaw('(purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned) <= (purchase_lines.quantity + COALESCE(purchase_lines.free_quantity, 0))');
         }
 
-        $purchase_lines = $query->select('purchase_lines.id as purchase_line_id', 'lot_number', 'purchase_lines.exp_date as exp_date', DB::raw('(purchase_lines.quantity - (purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned)) AS qty_available'))->get();
+        $purchase_lines = $query->select('purchase_lines.id as purchase_line_id', 'lot_number', 'purchase_lines.exp_date as exp_date', DB::raw('((purchase_lines.quantity + COALESCE(purchase_lines.free_quantity, 0)) - (purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned)) AS qty_available'))->get();
 
         return $purchase_lines;
     }
@@ -5056,12 +5225,16 @@ class TransactionUtil extends Util
         $total_damage_deductions = floatval($discount_sums->total_damage_deductions ?? 0);
 
         $net_market_sales = $total_tp - $total_dealer_discount - $total_company_discount - $total_damage_deductions;
-        $gross_profit = $net_market_sales - $total_cogs;
+        // Damage deductions are transferred to Stock Value (By Purchase Price) as capital,
+        // so they neither reduce Gross Profit nor get added back to Net Profit.
+        $trading_sales = $total_tp - $total_dealer_discount - $total_company_discount;
+        $gross_profit = $trading_sales - $total_cogs;
 
         return [
             'cogs' => $total_cogs,
             'gross_profit' => $gross_profit,
             'gross_tp' => $total_tp,
+            'trading_sales' => $trading_sales,
             'net_market_sales' => $net_market_sales,
             'dealer_discount' => $total_dealer_discount,
             'company_discount' => $total_company_discount,
@@ -6099,9 +6272,23 @@ class TransactionUtil extends Util
         $total_sell_round_off = $transaction_totals['total_sell_round_off'];
         $total_sell_return_discount = $transaction_totals['total_sell_return_discount'];
 
-        //Stocks
-        $data['opening_stock'] = ! empty($opening_stock) ? $opening_stock : 0;
-        $data['closing_stock'] = ! empty($closing_stock) ? $closing_stock : 0;
+        //Stocks (By Purchase Price includes unsettled Damage Capital + Company Free Goods Amount Capital)
+        $opening_stock_base = ! empty($opening_stock) ? floatval($opening_stock) : 0.0;
+        $closing_stock_base = ! empty($closing_stock) ? floatval($closing_stock) : 0.0;
+        $opening_damage_capital = $this->getUnsettledDamageCapital($business_id, $day_before_start_date, $location_id, $permitted_locations, $user_id);
+        $closing_damage_capital = $this->getUnsettledDamageCapital($business_id, $end_date, $location_id, $permitted_locations, $user_id);
+        $opening_free_goods_capital = $this->getFreeGoodsAmountCapital($business_id, $day_before_start_date, $location_id, $permitted_locations);
+        $closing_free_goods_capital = $this->getFreeGoodsAmountCapital($business_id, $end_date, $location_id, $permitted_locations);
+
+        $data['opening_stock_base'] = $opening_stock_base;
+        $data['opening_damage_capital'] = $opening_damage_capital;
+        $data['opening_free_goods_capital'] = $opening_free_goods_capital;
+        $data['opening_stock'] = $opening_stock_base + $opening_damage_capital + $opening_free_goods_capital;
+
+        $data['closing_stock_base'] = $closing_stock_base;
+        $data['closing_damage_capital'] = $closing_damage_capital;
+        $data['closing_free_goods_capital'] = $closing_free_goods_capital;
+        $data['closing_stock'] = $closing_stock_base + $closing_damage_capital + $closing_free_goods_capital;
 
         //Purchase
         $data['total_purchase'] = ! empty($purchase_details['total_purchase_exc_tax']) ? $purchase_details['total_purchase_exc_tax'] : 0;
@@ -6206,6 +6393,7 @@ class TransactionUtil extends Util
             DB::raw("SUM(IF(discount_type = 'percentage', (total_before_tax * discount_amount / 100), COALESCE(discount_amount, 0)) + COALESCE(dealer_discount_amount, 0)) as total_dealer_discount"),
             DB::raw('SUM(COALESCE(company_discount_amount, 0)) as total_company_discount'),
             DB::raw('SUM(COALESCE(products_damage_amount, 0)) as total_damage_deductions'),
+            DB::raw('SUM(COALESCE(additional_income_amount, 0)) as total_additional_income'),
             DB::raw('SUM(final_total) as net_market_sales')
         )->first();
 
@@ -6213,6 +6401,7 @@ class TransactionUtil extends Util
         $total_dealer_discount = floatval($sell_aggregations->total_dealer_discount ?? 0);
         $net_market_sales = floatval($sell_aggregations->net_market_sales ?? 0);
         $total_damage_deductions = floatval($sell_aggregations->total_damage_deductions ?? 0);
+        $total_additional_income = floatval($sell_aggregations->total_additional_income ?? 0);
 
         // Authoritative Delivered Market Sales from actual sell lines (after returns, excluding combo duplicates)
         $delivered_sell_lines_query = TransactionSellLine::join('transactions as t', 'transaction_sell_lines.transaction_id', '=', 't.id')
@@ -6324,10 +6513,13 @@ class TransactionUtil extends Util
         )->groupBy('dc.status')->get();
 
         // Dealership Recovery & Realized Revenue Architecture:
-        // 1. Gross Profit = Core trading profit BEFORE company recoveries (Net Invoiced Sales - Delivered COGS)
-        // 2. Company Recoveries = Company Trade Discount + Damage Deduction
-        // 3. Net Realized Profit = Gross Profit + Company Trade Discount Recovery + Damage Recovery - Expenses
-        $realized_subsidies = $total_company_subsidies + $damage_claim_effective;
+        // 1. Trading Sales (Excl. Damage) = Gross Sales - Dealer Discount - Company Trade Discount
+        //    (Damage deduction is transferred to Stock Value by Purchase Price as capital — NOT subtracted from or added to Profit)
+        // 2. Gross Profit = Trading Sales (Excl. Damage) - Delivered COGS
+        // 3. Company Recoveries (P&L) = Company Trade Discount Recovery ONLY (Damage is Stock Capital, not Profit)
+        // 4. Net Realized Profit = Gross Profit + Company Trade Discount Recovery + Other Incomes - Expenses
+        $trading_sales = $gross_market_sales - $total_dealer_discount - $total_company_subsidies;
+        $realized_subsidies = $total_company_subsidies;
         $realized_revenue = $gross_market_sales - $total_dealer_discount;
         $expected_economic_inflow = $realized_revenue;
 
@@ -6340,6 +6532,8 @@ class TransactionUtil extends Util
         $data['total_damage_claims'] = $total_damage_claims;
         $data['total_damage_deductions'] = $total_damage_deductions;
         $data['products_damage_deductions'] = $total_damage_deductions;
+        $data['damage_capital_period'] = $total_damage_deductions;
+        $data['total_additional_income'] = $total_additional_income;
         $data['total_principal_claims'] = $realized_subsidies;
         $data['total_principal_subsidies'] = $realized_subsidies;
         $data['realized_subsidies'] = $realized_subsidies;
@@ -6347,6 +6541,7 @@ class TransactionUtil extends Util
         $data['claims_pending'] = 0;
         $data['claims_approved'] = 0;
         $data['claims_settled'] = $damage_claim_effective;
+        $data['trading_sales'] = $trading_sales;
         $data['net_market_sales'] = $net_market_sales;
         $data['dealer_own_discount'] = $total_dealer_discount;
         $data['realized_revenue'] = $realized_revenue;
@@ -6356,10 +6551,10 @@ class TransactionUtil extends Util
         $cogs_res = $this->getAuthoritativeDeliveredCogsAndProfit($business_id, $start_date, $end_date, $location_id, $user_id, $permitted_locations);
         $realized_cogs = floatval($cogs_res['cogs']);
         
-        // Gross Profit = Base Sales Profit Before Company Recoveries (Net Invoiced Sales - Delivered COGS)
-        $gross_profit = $net_market_sales - $realized_cogs;
+        // Gross Profit = Base Sales Profit Before Company Trade Discount Recovery (Trading Sales Excl. Damage - Delivered COGS)
+        $gross_profit = $trading_sales - $realized_cogs;
         $expected_gross_profit = $gross_profit;
-        $margin_pct = $net_market_sales > 0 ? ($gross_profit / $net_market_sales) * 100 : 0;
+        $margin_pct = $trading_sales > 0 ? ($gross_profit / $trading_sales) * 100 : 0;
         $expected_margin_pct = $margin_pct;
 
         $data['gross_profit'] = $gross_profit;
@@ -6367,7 +6562,7 @@ class TransactionUtil extends Util
         $data['expected_gross_profit'] = $expected_gross_profit;
         $data['margin_pct'] = $margin_pct;
         $data['expected_margin_pct'] = $expected_margin_pct;
-        $data['periodic_cogs'] = ($data['opening_stock'] + $data['total_purchase']) - $data['closing_stock'];
+        $data['periodic_cogs'] = ($data['opening_stock_base'] + $data['total_purchase']) - $data['closing_stock_base'];
 
         //get gross profit from Project Module
         $module_parameters = [
@@ -6390,7 +6585,7 @@ class TransactionUtil extends Util
         // Note: Stock Adjustments are inventory reconciliation records and are NOT P&L business expenses.
         $total_expenses = floatval($data['total_expense'] ?? 0);
         $other_outflows = floatval($data['total_transfer_shipping_charges'] ?? 0) + floatval($data['total_purchase_shipping_charge'] ?? 0) + floatval($data['total_purchase_additional_expense'] ?? 0) + floatval($data['total_reward_amount'] ?? 0);
-        $other_incomes = floatval($data['total_sell_round_off'] ?? 0) + floatval($data['total_recovered'] ?? 0) + floatval($data['total_sell_shipping_charge'] ?? 0) + floatval($data['total_purchase_discount'] ?? 0) + floatval($data['total_sell_additional_expense'] ?? 0) + floatval($data['total_sell_return_discount'] ?? 0);
+        $other_incomes = floatval($data['total_sell_round_off'] ?? 0) + floatval($data['total_recovered'] ?? 0) + floatval($data['total_sell_shipping_charge'] ?? 0) + floatval($data['total_purchase_discount'] ?? 0) + floatval($data['total_sell_additional_expense'] ?? 0) + floatval($data['total_sell_return_discount'] ?? 0) + $total_additional_income;
 
         $data['net_profit'] = $gross_profit + $realized_subsidies + $module_total + $other_incomes - ($total_expenses + $other_outflows);
 

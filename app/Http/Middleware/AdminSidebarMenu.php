@@ -101,6 +101,16 @@ class AdminSidebarMenu
                         'Company Claim & Damage Statement',
                         ['icon' => '', 'active' => request()->segment(1) == 'dealership' && request()->segment(2) == 'reports' && request()->segment(3) == 'company-claims-statement']
                     );
+                    $sub->url(
+                        action([\App\Http\Controllers\DealershipController::class, 'reportFreeGoods']),
+                        'Free Goods Claim & Return',
+                        ['icon' => '', 'active' => request()->segment(1) == 'dealership' && request()->segment(2) == 'reports' && request()->segment(3) == 'free-goods']
+                    );
+                    $sub->url(
+                        action([\App\Http\Controllers\DealershipController::class, 'reportAdditionalIncome']),
+                        'Additional Income (SR Extra)',
+                        ['icon' => '', 'active' => request()->segment(1) == 'dealership' && request()->segment(2) == 'reports' && request()->segment(3) == 'additional-income']
+                    );
                 },
                 [
                     'icon' => '<svg xmlns="http://www.w3.org/2000/svg" class="tw-size-5 tw-shrink-0" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round">

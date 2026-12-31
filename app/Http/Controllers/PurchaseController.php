@@ -497,8 +497,23 @@ class PurchaseController extends Controller
 
             $transaction = Transaction::create($transaction_data);
 
-            $purchase_lines = [];
-            $purchases = $request->input('purchases');
+            $purchases = $request->input('purchases', []);
+            if (is_array($purchases)) {
+                $purchases = array_values(array_filter($purchases, function ($p) use ($currency_details) {
+                    $qty = isset($p['quantity']) ? $this->productUtil->num_uf($p['quantity'], $currency_details) : 0;
+                    $free_qty = isset($p['free_quantity']) ? $this->productUtil->num_uf($p['free_quantity'], $currency_details) : 0;
+                    return ($qty > 0 || $free_qty > 0);
+                }));
+            }
+
+            if (empty($purchases)) {
+                DB::rollBack();
+                $output = [
+                    'success' => 0,
+                    'msg' => 'Please enter Received Qty or Free Qty (> 0) for at least one product.',
+                ];
+                return redirect()->back()->withInput()->with('status', $output);
+            }
 
             $this->productUtil->createOrUpdatePurchaseLines($transaction, $purchases, $currency_details, $enable_product_editing);
 
@@ -852,7 +867,23 @@ class PurchaseController extends Controller
             $payment_status = $this->transactionUtil->updatePaymentStatus($transaction->id);
             $transaction->payment_status = $payment_status;
 
-            $purchases = $request->input('purchases');
+            $purchases = $request->input('purchases', []);
+            if (is_array($purchases)) {
+                $purchases = array_values(array_filter($purchases, function ($p) use ($currency_details) {
+                    $qty = isset($p['quantity']) ? $this->productUtil->num_uf($p['quantity'], $currency_details) : 0;
+                    $free_qty = isset($p['free_quantity']) ? $this->productUtil->num_uf($p['free_quantity'], $currency_details) : 0;
+                    return ($qty > 0 || $free_qty > 0);
+                }));
+            }
+
+            if (empty($purchases)) {
+                DB::rollBack();
+                $output = [
+                    'success' => 0,
+                    'msg' => 'Please enter Received Qty or Free Qty (> 0) for at least one product.',
+                ];
+                return redirect()->back()->withInput()->with('status', $output);
+            }
 
             $delete_purchase_lines = $this->productUtil->createOrUpdatePurchaseLines($transaction, $purchases, $currency_details, $enable_product_editing, $before_status);
 
@@ -949,12 +980,15 @@ class PurchaseController extends Controller
                     $delete_purchase_line_ids = [];
                     foreach ($delete_purchase_lines as $purchase_line) {
                         $delete_purchase_line_ids[] = $purchase_line->id;
-                        $this->productUtil->decreaseProductQuantity(
-                            $purchase_line->product_id,
-                            $purchase_line->variation_id,
-                            $transaction->location_id,
-                            $purchase_line->quantity
-                        );
+                        $del_total_stock = (float) $purchase_line->quantity + (float) ($purchase_line->free_quantity ?? 0);
+                        if ($del_total_stock > 0) {
+                            $this->productUtil->decreaseProductQuantity(
+                                $purchase_line->product_id,
+                                $purchase_line->variation_id,
+                                $transaction->location_id,
+                                $del_total_stock
+                            );
+                        }
                     }
                     PurchaseLine::where('transaction_id', $transaction->id)
                                 ->whereIn('id', $delete_purchase_line_ids)
@@ -1158,13 +1192,17 @@ class PurchaseController extends Controller
         if (! $request->ajax()) {
             abort(403);
         }
+        if (! auth()->user()->can('purchase.create') && ! auth()->user()->can('purchase.update')) {
+            abort(403, 'Unauthorized action.');
+        }
         $company_id = $request->input('company_id');
         $location_id = $request->input('location_id');
         $business_id = $request->session()->get('user.business_id');
         $start_row = intval($request->input('start_row_count', 0));
+        $existing_variation_ids = array_map('intval', (array) $request->input('existing_variation_ids', []));
 
         if (empty($company_id)) {
-            return response()->json(['html' => '', 'count' => 0]);
+            return response()->json(['html' => '', 'count' => 0, 'next_row_count' => $start_row]);
         }
 
         $products = Product::where('business_id', $business_id)
@@ -1185,10 +1223,19 @@ class PurchaseController extends Controller
 
         $html = '';
         $row_count = $start_row;
+        $loaded_count = 0;
+        $default_quantity = 0;
 
         foreach ($products as $product) {
+            $variations = $product->variations->filter(function ($v) use ($existing_variation_ids) {
+                return ! in_array((int) $v->id, $existing_variation_ids, true);
+            })->values();
+
+            if ($variations->isEmpty()) {
+                continue;
+            }
+
             $sub_units = $this->productUtil->getSubUnits($business_id, $product->unit->id, false, $product->id);
-            $variations = $product->variations;
             $variation_id = '0';
             $is_purchase_order = false;
             $last_purchase_line = null;
@@ -1204,13 +1251,19 @@ class PurchaseController extends Controller
                     'hide_tax',
                     'sub_units',
                     'is_purchase_order',
-                    'last_purchase_line'
+                    'last_purchase_line',
+                    'default_quantity'
                 ))->render();
 
             $row_count += count($variations);
+            $loaded_count += count($variations);
         }
 
-        return response()->json(['html' => $html, 'count' => count($products)]);
+        return response()->json([
+            'html' => $html,
+            'count' => $loaded_count,
+            'next_row_count' => $row_count,
+        ]);
     }
 
     /**
@@ -1601,7 +1654,8 @@ class PurchaseController extends Controller
 
             $currency_details = $this->transactionUtil->purchaseCurrencyDetails($business_id);
             foreach ($transaction->purchase_lines as $purchase_line) {
-                $this->productUtil->updateProductStock($before_status, $transaction, $purchase_line->product_id, $purchase_line->variation_id, $purchase_line->quantity, $purchase_line->quantity, $currency_details);
+                $line_total_stock = (float) $purchase_line->quantity + (float) ($purchase_line->free_quantity ?? 0);
+                $this->productUtil->updateProductStock($before_status, $transaction, $purchase_line->product_id, $purchase_line->variation_id, $line_total_stock, $line_total_stock, $currency_details);
             }
 
             //Update mapping of purchase & Sell.

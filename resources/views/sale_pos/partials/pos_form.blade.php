@@ -77,7 +77,7 @@
                 </span>
             </div>
             <div class="pos-customer-due-row" style="display: flex; align-items: center; justify-content: space-between; margin-top: 2px;">
-                <small class="text-danger hide contact_due_text" style="font-size: 10px; font-weight: 700;"><strong>@lang('account.customer_due'):</strong> <span></span></small>
+                <small class="text-danger hide contact_due_text" style="font-size: 10px; font-weight: 700;"><strong>@lang('account.customer_due'):</strong> <span class="contact_due_amount"></span><span class="contact_due_live_delta" style="margin-left: 5px; font-weight: 700;"></span></small>
                 <button type="button" class="btn btn-xs btn-default hide" id="pos_btn_today_sales" style="border-radius: 4px; font-size: 10px; font-weight: 700; padding: 1px 6px; border: 1px solid #cbd5e1; background: #f8fafc; color: #1e293b; line-height: 1.3;" title="View Today's Sales for this customer">
                     <i class="fas fa-chart-line text-primary"></i> Today's Sales
                 </button>
@@ -134,6 +134,34 @@
                 'mrp' => 'MRP (Max Retail)',
             ], 'tp', ['class' => 'form-control input-sm select2', 'id' => 'pos_price_type_tier', 'style' => 'width: 100%; font-weight: 700;']); !!}
         </div>
+
+        <div class="control-group control-group-bulk-load">
+            <span class="control-label"><i class="fa fa-bolt text-info"></i> Load Brand / Company:</span>
+            <div class="pos-bulk-load-wrap">
+                <select id="pos_bulk_load_selector" class="form-control input-sm select2" style="width: 100%;">
+                    <option value="">Select Brand or Company...</option>
+                    @if(!empty($dealership_companies))
+                        <optgroup label="Companies">
+                            @foreach($dealership_companies as $comp_id => $comp_name)
+                                @if(!empty($comp_id))
+                                    <option value="company:{{ $comp_id }}">{{ $comp_name }}</option>
+                                @endif
+                            @endforeach
+                        </optgroup>
+                    @endif
+                    @if(!empty($bulk_brands) && count($bulk_brands) > 0)
+                        <optgroup label="Brands">
+                            @foreach($bulk_brands as $brand_id => $brand_name)
+                                <option value="brand:{{ $brand_id }}">{{ $brand_name }}</option>
+                            @endforeach
+                        </optgroup>
+                    @endif
+                </select>
+                <button type="button" id="pos_bulk_load_btn" class="btn btn-xs btn-primary pos-bulk-load-btn" title="Load all products of selected Brand / Company (Default Qty = 0)">
+                    <i class="fa fa-download"></i>
+                </button>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -153,6 +181,10 @@
     <div class="pos-cart-header-strip">
         <div class="pos-cart-header-title">
             <i class="fa fa-shopping-basket text-primary"></i> PRODUCTS IN SALE (<span class="total_items_count">0</span>)
+            <span id="pos_loaded_summary_badge" class="pos-loaded-summary-badge hide"></span>
+            <button type="button" id="pos_clear_zero_qty_btn" class="btn btn-xs btn-default pos-clear-zero-btn hide" title="Remove all 0-qty rows from the list">
+                <i class="fa fa-times-circle"></i> Remove 0-Qty (<span class="pos_zero_qty_count">0</span>)
+            </button>
         </div>
         <div class="pos-cart-header-cols">
             <span class="col-head col-head-prod">PRODUCT / PACK</span>
@@ -218,6 +250,13 @@
             <div class="stat-data">
                 <span class="stat-label">Sold Qty</span>
                 <span class="stat-val total_sold_quantity">0.00</span>
+            </div>
+        </div>
+        <div class="pos-stat-card pos-stat-card-free">
+            <span class="stat-icon">🎁</span>
+            <div class="stat-data">
+                <span class="stat-label">Free Qty</span>
+                <span class="stat-val total_free_quantity">0.00</span>
             </div>
         </div>
         <div class="pos-stat-card pos-stat-card-subtotal">

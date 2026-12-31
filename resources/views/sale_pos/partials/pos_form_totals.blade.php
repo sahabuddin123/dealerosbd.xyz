@@ -80,6 +80,16 @@
                 <span class="summary-line-val deduction-val" id="total_return_adjustment_display">৳ 0.00</span>
                 <input type="hidden" name="return_adjustment_amount" id="return_adjustment_amount" value="{{ empty($edit) ? 0 : @num_format($transaction->return_adjustment_amount ?? 0) }}">
             </div>
+
+            <div class="pos-summary-line">
+                <span class="summary-line-label" style="color: #059669; font-weight: 700;">
+                    Additional Income (+)
+                    <i class="fas fa-edit text-success cursor-pointer" id="pos-edit-additional-income" title="Edit Additional Income (SR Extra Collection)" data-toggle="modal" data-target="#posEditAdditionalIncomeModal"></i>
+                </span>
+                <span class="summary-line-val" id="total_additional_income_display" style="color: #059669; font-weight: 800;">৳ 0.00</span>
+                <input type="hidden" name="additional_income_amount" id="additional_income_amount" value="{{ empty($edit) ? 0 : @num_format($transaction->additional_income_amount ?? 0) }}" data-default="0">
+                <input type="hidden" name="additional_income_note" id="additional_income_note" value="{{ empty($edit) ? '' : ($transaction->additional_income_note ?? '') }}" data-default="">
+            </div>
         </div>
 
         <!-- Right Side: Net Payable Badge & Settlement -->
@@ -124,6 +134,8 @@
     (function() {
         try {
             var pd = {!! json_encode((float)($transaction->products_damage_amount ?? 0)) !!};
+            var ai_amt = {!! json_encode((float)($transaction->additional_income_amount ?? 0)) !!};
+            var ai_note = {!! json_encode($transaction->additional_income_note ?? '') !!};
             var d_val = {!! json_encode((float)($transaction->discount_amount ?? 0)) !!};
             var d_type = {!! json_encode($transaction->discount_type ?? 'fixed') !!};
             var cd_val = {!! json_encode((float)($transaction->company_discount_value ?? 0)) !!};
@@ -133,6 +145,10 @@
             function setPosFields() {
                 var pdEl = document.getElementById('products_damage_amount');
                 if (pdEl) { pdEl.value = pd; }
+                var aiEl = document.getElementById('additional_income_amount');
+                if (aiEl) { aiEl.value = ai_amt; }
+                var aiNoteEl = document.getElementById('additional_income_note');
+                if (aiNoteEl) { aiNoteEl.value = ai_note; }
                 var dValEl = document.getElementById('discount_amount');
                 if (dValEl) { dValEl.value = d_val; }
                 var dTypeEl = document.getElementById('discount_type');

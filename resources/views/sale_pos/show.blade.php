@@ -320,6 +320,14 @@
               <td><span class="display_currency pull-right" data-currency_symbol="true">{{ $sell->shipping_charges }}</span></td>
             </tr>
 
+            @if(!empty($sell->additional_income_amount) && $sell->additional_income_amount > 0)
+              <tr>
+                <th style="color: #059669;">Additional Income (SR Extra): @if(!empty($sell->additional_income_note))<small>({{ $sell->additional_income_note }})</small>@endif</th>
+                <td style="color: #059669;"><b>(+)</b></td>
+                <td style="color: #059669; font-weight: 700;"><span class="display_currency pull-right" data-currency_symbol="true">{{ $sell->additional_income_amount }}</span></td>
+              </tr>
+            @endif
+
             @if( !empty( $sell->additional_expense_value_1 )  && !empty( $sell->additional_expense_key_1 ))
               <tr>
                 <th>{{ $sell->additional_expense_key_1 }}:</th>

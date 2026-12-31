@@ -103,6 +103,9 @@ $(document).ready(function() {
                             if ($('#contact_payments_table').length) {
                                 get_contact_payments();
                             }
+                            if (typeof notifyPosDueDbUpdated === 'function') {
+                                notifyPosDueDbUpdated();
+                            }
                         } else {
                             toastr.error(result.msg);
                         }
@@ -187,6 +190,28 @@ $(document).on('submit', 'form#transaction_payment_add_form', function(e){
         return false;
     } else {
         $('#transaction_payment_add_form').find('.cash_denomination_error').addClass('hide');
+        if (typeof notifyPosDueDbUpdated === 'function') {
+            setTimeout(notifyPosDueDbUpdated, 800);
+        }
     }
     
 })
+
+function notifyPosDueDbUpdated() {
+    var payload = {
+        type: 'db_updated',
+        contactId: '*',
+        ts: Date.now(),
+        tabId: 'payment_page'
+    };
+    try {
+        localStorage.setItem('dealeros_pos_due_db_signal_v1', JSON.stringify(payload));
+    } catch (e) {}
+    if (typeof BroadcastChannel !== 'undefined') {
+        try {
+            var ch = new BroadcastChannel('dealeros_pos_live_due_v1');
+            ch.postMessage(payload);
+            ch.close();
+        } catch (e) {}
+    }
+}

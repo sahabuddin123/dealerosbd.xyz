@@ -209,6 +209,12 @@
                     <br>
                     <span class="display_currency" data-is_quantity="true" data-currency_symbol="false">{{ $purchase_line->secondary_unit_quantity }}</span> {{$purchase_line->product->second_unit->actual_name}}
                 @endif
+                @if((float)($purchase_line->free_quantity ?? 0) > 0)
+                    <br>
+                    <span class="label" style="background: #dcfce7; color: #166534; border: 1px solid #86efac; font-size: 10.5px;">
+                        <i class="fa fa-gift"></i> +{{ @format_quantity($purchase_line->free_quantity) }} Free
+                    </span>
+                @endif
 
               </td>
               <td class="text-right"><span class="display_currency" data-currency_symbol="true">{{ $purchase_line->pp_without_discount}}</span></td>

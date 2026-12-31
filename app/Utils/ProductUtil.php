@@ -842,7 +842,18 @@ class ProductUtil extends Util
         if ($status_before == 'final' && $transaction->status == 'draft') {
             foreach ($input['products'] as $product) {
                 if (! empty($product['transaction_sell_lines_id'])) {
-                    $this->updateProductQuantity($input['location_id'], $product['product_id'], $product['variation_id'], $product['quantity'], 0, null, false);
+                    $uf_qty = $uf_data ? $this->num_uf($product['quantity']) : $product['quantity'];
+                    $uf_ret = ! empty($product['return_quantity']) ? ($uf_data ? $this->num_uf($product['return_quantity']) : $product['return_quantity']) : 0;
+                    $uf_free = ! empty($product['free_quantity']) ? max(0, ($uf_data ? $this->num_uf($product['free_quantity']) : $product['free_quantity'])) : 0;
+                    if (! empty($product['base_unit_multiplier'])) {
+                        $uf_qty *= $product['base_unit_multiplier'];
+                        $uf_ret *= $product['base_unit_multiplier'];
+                        $uf_free *= $product['base_unit_multiplier'];
+                    }
+                    $restore_qty = max(0, $uf_qty - $uf_ret) + $uf_free;
+                    if ($restore_qty > 0) {
+                        $this->updateProductQuantity($input['location_id'], $product['product_id'], $product['variation_id'], $restore_qty, 0, null, false);
+                    }
 
                     //Adjust quantity for combo items.
                     if (isset($product['product_type']) && $product['product_type'] == 'combo') {
@@ -865,7 +876,11 @@ class ProductUtil extends Util
                 if (!empty($product['base_unit_multiplier'])) {
                     $uf_return = $uf_return * $product['base_unit_multiplier'];
                 }
-                $uf_decrease = max(0, $uf_quantity - $uf_return);
+                $uf_free = !empty($product['free_quantity']) ? max(0, ($uf_data ? $this->num_uf($product['free_quantity']) : $product['free_quantity'])) : 0;
+                if (!empty($product['base_unit_multiplier'])) {
+                    $uf_free = $uf_free * $product['base_unit_multiplier'];
+                }
+                $uf_decrease = max(0, $uf_quantity - $uf_return) + $uf_free;
 
                 if ($uf_decrease > 0) {
                     $this->decreaseProductQuantity(
@@ -894,7 +909,11 @@ class ProductUtil extends Util
                     if (!empty($product['base_unit_multiplier'])) {
                         $uf_return = $uf_return * $product['base_unit_multiplier'];
                     }
-                    $uf_decrease = max(0, $uf_quantity - $uf_return);
+                    $uf_free = !empty($product['free_quantity']) ? max(0, ($uf_data ? $this->num_uf($product['free_quantity']) : $product['free_quantity'])) : 0;
+                    if (!empty($product['base_unit_multiplier'])) {
+                        $uf_free = $uf_free * $product['base_unit_multiplier'];
+                    }
+                    $uf_decrease = max(0, $uf_quantity - $uf_return) + $uf_free;
 
                     if ($uf_decrease > 0) {
                         $this->decreaseProductQuantity(
@@ -1250,29 +1269,35 @@ class ProductUtil extends Util
                 $multiplier = ! empty($unit->base_unit_multiplier) ? $unit->base_unit_multiplier : 1;
             }
             $new_quantity = $this->num_uf($data['quantity']) * $multiplier;
+            $new_free_quantity = ! empty($data['free_quantity'])
+                ? max(0, $this->num_uf($data['free_quantity'])) * $multiplier
+                : 0;
+            $new_total_stock = $new_quantity + $new_free_quantity;
 
-            $new_quantity_f = $this->num_f($new_quantity);
+            $new_total_stock_f = $this->num_f($new_total_stock);
             $old_qty = 0;
             //update existing purchase line
             if (isset($data['purchase_line_id'])) {
                 $purchase_line = PurchaseLine::findOrFail($data['purchase_line_id']);
                 $updated_purchase_line_ids[] = $purchase_line->id;
                 $old_qty = $purchase_line->quantity;
+                $old_total_stock = (float) $purchase_line->quantity + (float) ($purchase_line->free_quantity ?? 0);
 
-                $this->updateProductStock($before_status, $transaction, $data['product_id'], $data['variation_id'], $new_quantity, $purchase_line->quantity, $currency_details);
+                $this->updateProductStock($before_status, $transaction, $data['product_id'], $data['variation_id'], $new_total_stock, $old_total_stock, $currency_details);
             } else {
                 //create newly added purchase lines
                 $purchase_line = new PurchaseLine();
                 $purchase_line->product_id = $data['product_id'];
                 $purchase_line->variation_id = $data['variation_id'];
 
-                //Increase quantity only if status is received
-                if ($transaction->status == 'received') {
-                    $this->updateProductQuantity($transaction->location_id, $data['product_id'], $data['variation_id'], $new_quantity_f, 0, $currency_details);
+                //Increase quantity (billed + free) only if status is received
+                if ($transaction->status == 'received' && $new_total_stock > 0) {
+                    $this->updateProductQuantity($transaction->location_id, $data['product_id'], $data['variation_id'], $new_total_stock_f, 0, $currency_details);
                 }
             }
 
             $purchase_line->quantity = $new_quantity;
+            $purchase_line->free_quantity = $new_free_quantity;
             $purchase_line->pp_without_discount = ($this->num_uf($data['pp_without_discount'], $currency_details) * $exchange_rate) / $multiplier;
             $purchase_line->discount_percent = $this->num_uf($data['discount_percent'], $currency_details);
             $purchase_line->purchase_price = ($this->num_uf($data['purchase_price'], $currency_details) * $exchange_rate) / $multiplier;
@@ -1325,14 +1350,17 @@ class ProductUtil extends Util
                 foreach ($delete_purchase_lines as $delete_purchase_line) {
                     $delete_purchase_line_ids[] = $delete_purchase_line->id;
 
-                    //decrease deleted only if previous status was received
+                    //decrease deleted (billed + free) only if previous status was received
                     if ($before_status == 'received') {
-                        $this->decreaseProductQuantity(
-                            $delete_purchase_line->product_id,
-                            $delete_purchase_line->variation_id,
-                            $transaction->location_id,
-                            $delete_purchase_line->quantity
-                        );
+                        $del_total_stock = (float) $delete_purchase_line->quantity + (float) ($delete_purchase_line->free_quantity ?? 0);
+                        if ($del_total_stock > 0) {
+                            $this->decreaseProductQuantity(
+                                $delete_purchase_line->product_id,
+                                $delete_purchase_line->variation_id,
+                                $transaction->location_id,
+                                $del_total_stock
+                            );
+                        }
                     }
 
                     //If purchase order line set decrease quntity
@@ -1430,6 +1458,7 @@ class ProductUtil extends Util
         if (! empty($sub_unit)) {
             $multiplier = $sub_unit->base_unit_multiplier;
             $purchase_line->quantity = $purchase_line->quantity / $multiplier;
+            $purchase_line->free_quantity = ((float) ($purchase_line->free_quantity ?? 0)) / $multiplier;
             $purchase_line->pp_without_discount = $purchase_line->pp_without_discount * $multiplier;
             $purchase_line->purchase_price = $purchase_line->purchase_price * $multiplier;
             $purchase_line->purchase_price_inc_tax = $purchase_line->purchase_price_inc_tax * $multiplier;
@@ -1466,6 +1495,9 @@ class ProductUtil extends Util
         if (! empty($sub_unit)) {
             $multiplier = $sub_unit['multiplier'];
             $sell_line->quantity_ordered = $sell_line->quantity_ordered / $multiplier;
+            if (isset($sell_line->free_quantity)) {
+                $sell_line->free_quantity = $sell_line->free_quantity / $multiplier;
+            }
             $sell_line->item_tax = $sell_line->item_tax * $multiplier;
             $sell_line->default_sell_price = $sell_line->default_sell_price * $multiplier;
             $sell_line->unit_price_before_discount = $sell_line->unit_price_before_discount * $multiplier;

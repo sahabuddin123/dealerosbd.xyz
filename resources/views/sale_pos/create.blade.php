@@ -100,6 +100,7 @@
     @include('sale_pos.partials.edit_company_discount_modal')
     @include('sale_pos.partials.edit_damage_modal')
     @include('sale_pos.partials.edit_return_modal')
+    @include('sale_pos.partials.edit_additional_income_modal')
     @include('sale_pos.partials.today_sales_modal')
 
 @stop

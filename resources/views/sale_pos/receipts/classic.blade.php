@@ -1,35 +1,28 @@
 @php
     $currency_symbol = session('currency')['symbol'] ?? '৳';
     $business_name = !empty($receipt_details->display_name) ? $receipt_details->display_name : (!empty($receipt_details->business_name) ? $receipt_details->business_name : 'Dealer OS');
-    $location_name = !empty($receipt_details->location_name) ? $receipt_details->location_name : (!empty($receipt_details->branch_name) ? $receipt_details->branch_name : 'Main Branch');
-    $business_address = !empty($receipt_details->address) ? $receipt_details->address : 'BD, Noakhali 3813, Bangladesh';
-    $business_mobile = !empty($receipt_details->business_mobile) ? $receipt_details->business_mobile : (!empty($receipt_details->contact_mobile) ? $receipt_details->contact_mobile : (!empty($receipt_details->mobile) ? $receipt_details->mobile : '01812345678'));
-    $business_email = !empty($receipt_details->business_email) ? $receipt_details->business_email : (!empty($receipt_details->email) ? $receipt_details->email : 'dealer@store.com');
+    $business_address = !empty($receipt_details->address) ? trim(strip_tags($receipt_details->address)) : '';
+    $business_mobile = !empty($receipt_details->business_mobile) ? $receipt_details->business_mobile : (!empty($receipt_details->mobile) ? $receipt_details->mobile : '');
 
     $invoice_no = !empty($receipt_details->invoice_no) ? $receipt_details->invoice_no : 'INV-0001';
-    $invoice_date = !empty($receipt_details->invoice_date) ? $receipt_details->invoice_date : date('F d, Y');
-    $invoice_time = !empty($receipt_details->invoice_time_formatted) ? $receipt_details->invoice_time_formatted : (!empty($receipt_details->invoice_time) ? $receipt_details->invoice_time : date('h:i A'));
-    $payment_status = !empty($receipt_details->payment_status) ? $receipt_details->payment_status : 'paid';
+    $invoice_date = !empty($receipt_details->invoice_date) ? $receipt_details->invoice_date : date('d/m/Y');
 
-    $customer_name = !empty($receipt_details->customer_name) ? $receipt_details->customer_name : 'Walk-In Customer';
-    $customer_mobile = !empty($receipt_details->customer_mobile) ? $receipt_details->customer_mobile : (!empty($receipt_details->contact_mobile) ? $receipt_details->contact_mobile : '—');
-    $customer_address = !empty($receipt_details->customer_address) ? $receipt_details->customer_address : (!empty($receipt_details->client_id) ? $receipt_details->client_id : '—');
-    $customer_due = (float) str_replace(',', '', $receipt_details->customer_due ?? ($receipt_details->all_due ?? 0));
+    $dsr_name = !empty($receipt_details->customer_name) ? $receipt_details->customer_name : 'Walk-In Customer';
+    $dsr_mobile = !empty($receipt_details->customer_mobile) ? $receipt_details->customer_mobile : (!empty($receipt_details->contact_mobile) ? $receipt_details->contact_mobile : '—');
 
-    $sales_person = !empty($receipt_details->sales_person) ? $receipt_details->sales_person : (!empty($receipt_details->prepared_by_name) ? $receipt_details->prepared_by_name : 'Sales Representative');
-    $dsr_id = !empty($receipt_details->dsr_id) ? $receipt_details->dsr_id : 'DSR-001';
-    $company_name = !empty($receipt_details->company_name) ? $receipt_details->company_name : 'SMC PHARMA';
-    $price_level = !empty($receipt_details->price_level) ? $receipt_details->price_level : 'TP (Trade Price)';
+    $sales_person = !empty($receipt_details->sales_person) ? $receipt_details->sales_person : (!empty($receipt_details->prepared_by_name) ? $receipt_details->prepared_by_name : '');
 
     $total_qty = 0;
     $total_sold_qty = 0;
     $total_ret_qty = 0;
+    $total_free_qty = 0;
     $gross_subtotal = 0;
 
     if (!empty($receipt_details->lines)) {
         foreach ($receipt_details->lines as $l) {
             $q = (float) str_replace(',', '', $l['quantity_uf'] ?? ($l['quantity'] ?? 0));
             $rq = (float) str_replace(',', '', $l['quantity_returned'] ?? 0);
+            $fq = (float) str_replace(',', '', $l['free_quantity_uf'] ?? ($l['free_quantity'] ?? 0));
             $sq = (float) str_replace(',', '', $l['sold_quantity_uf'] ?? ($l['sold_quantity'] ?? ($q - $rq)));
             $u_pr = (float) str_replace(',', '', $l['unit_price_inc_tax_uf'] ?? ($l['unit_price_uf'] ?? ($l['unit_price'] ?? 0)));
             $lt = (float) str_replace(',', '', $l['line_total_uf'] ?? ($l['line_total'] ?? 0));
@@ -38,12 +31,13 @@
                 $u_pr = $lt / $sq;
             }
 
-            // Line total is always Sold Qty * Unit Price
+            // Line total is always Sold Qty * Unit Price (Free qty is ৳0 to customer)
             $line_total_calc = ($u_pr > 0 && $sq >= 0) ? ($sq * $u_pr) : $lt;
 
             $total_qty += $q;
             $total_ret_qty += $rq;
             $total_sold_qty += $sq;
+            $total_free_qty += $fq;
             $gross_subtotal += $line_total_calc;
         }
     }
@@ -59,10 +53,12 @@
     $dealer_disc = (float) str_replace(',', '', $receipt_details->dealer_discount_amount_raw ?? ($receipt_details->dealer_discount_amount ?? 0));
     $co_disc = (float) str_replace(',', '', $receipt_details->company_discount_amount_raw ?? ($receipt_details->company_discount_amount ?? 0));
     $damage_amt = (float) str_replace(',', '', $receipt_details->products_damage_amount_raw ?? ($receipt_details->products_damage_amount ?? 0));
+    $additional_income = (float) str_replace(',', '', $receipt_details->additional_income_amount_raw ?? ($receipt_details->additional_income_amount ?? 0));
+    $additional_income_note = trim((string)($receipt_details->additional_income_note ?? ''));
 
     $final_payable = (float) str_replace(',', '', $receipt_details->total_payable_raw ?? ($receipt_details->total_unformatted ?? ($receipt_details->total ?? 0)));
     if ($final_payable == 0 && $gross_subtotal > 0) {
-        $final_payable = max(0, $subtotal - $dealer_disc - $co_disc - $damage_amt);
+        $final_payable = max(0, $subtotal - $dealer_disc - $co_disc - $damage_amt + $additional_income);
     }
 
     $total_paid = (float) str_replace(',', '', $receipt_details->paid_amount_raw ?? ($receipt_details->total_paid ?? 0));
@@ -122,192 +118,72 @@
         box-sizing: border-box;
     }
 
-    /* 1. Header Grid */
-    .dealer-header-grid {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 20px;
-        margin-bottom: 16px;
-    }
-
-    .dealer-brand-col {
-        flex: 1;
-    }
-
-    .dealer-logo-wrap {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-bottom: 6px;
+    /* 1. Compact Store Header */
+    .dealer-store-header {
+        text-align: center;
+        padding-bottom: 10px;
+        margin-bottom: 10px;
+        border-bottom: 2px solid #0e2a5c;
     }
 
     .dealer-brand-name {
-        font-size: 22px;
+        font-size: 21px;
         font-weight: 800;
         color: #0e2a5c;
-        letter-spacing: -0.5px;
-        margin: 0;
-        line-height: 1.1;
+        letter-spacing: -0.3px;
+        margin: 0 0 3px 0;
+        line-height: 1.15;
     }
 
-    .dealer-brand-details {
+    .dealer-brand-address {
         font-size: 11.5px;
-        color: #475569;
-        line-height: 1.45;
-    }
-
-    .dealer-brand-details div {
+        color: #334155;
         margin-bottom: 2px;
+        line-height: 1.35;
     }
 
-    .dealer-brand-details i {
-        color: #2563eb;
-        width: 14px;
-        text-align: center;
+    .dealer-brand-mobile {
+        font-size: 12px;
+        font-weight: 700;
+        color: #0f172a;
+    }
+
+    /* 2. Compact DSR & Invoice Meta Strip */
+    .dealer-compact-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        padding: 9px 14px;
+        margin-bottom: 14px;
+    }
+
+    .dealer-compact-col {
+        flex: 1;
+    }
+
+    .dealer-compact-col-right {
+        text-align: right;
+    }
+
+    .dealer-compact-row {
+        font-size: 12px;
+        line-height: 1.55;
+        color: #0f172a;
+    }
+
+    .dealer-compact-label {
+        color: #475569;
+        font-weight: 600;
         margin-right: 4px;
     }
 
-    /* Invoice Info Box (Navy Card) */
-    .dealer-info-card {
-        background: #0e2a5c;
-        color: #ffffff;
-        border-radius: 8px;
-        padding: 12px 16px;
-        min-width: 260px;
-        box-shadow: 0 2px 6px rgba(14, 42, 92, 0.15);
-    }
-
-    .dealer-info-card-title {
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 1.5px;
-        color: #93c5fd;
-        text-transform: uppercase;
-        margin-bottom: 8px;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-        padding-bottom: 4px;
-    }
-
-    .dealer-info-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 11.5px;
-        margin-bottom: 4px;
-    }
-
-    .dealer-info-row:last-child {
-        margin-bottom: 0;
-    }
-
-    .dealer-info-label {
-        color: #cbd5e1;
-        font-weight: 500;
-    }
-
-    .dealer-info-val {
-        color: #ffffff;
-        font-weight: 700;
-    }
-
-    .dealer-status-badge {
-        display: inline-block;
-        padding: 2px 8px;
-        border-radius: 4px;
-        font-size: 10px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
-        text-transform: uppercase;
-        background: #16a34a;
-        color: #ffffff;
-    }
-
-    .dealer-status-badge.status-due {
-        background: #dc2626;
-    }
-
-    .dealer-status-badge.status-partial {
-        background: #d97706;
-    }
-
-    /* Document Title Banner */
-    .dealer-doc-title-wrap {
-        text-align: center;
-        margin: 12px 0 16px 0;
-        position: relative;
-    }
-
-    .dealer-doc-title-wrap::before {
-        content: "";
-        position: absolute;
-        top: 50%;
-        left: 0;
-        right: 0;
-        height: 1px;
-        background: #e2e8f0;
-        z-index: 1;
-    }
-
-    .dealer-doc-title {
-        display: inline-block;
-        position: relative;
-        z-index: 2;
-        background: #ffffff;
-        padding: 0 16px;
-        font-size: 16px;
-        font-weight: 900;
-        color: #0e2a5c;
-        letter-spacing: 2px;
-        text-transform: uppercase;
-    }
-
-    /* 2. Customer & Sales Grid */
-    .dealer-meta-grid {
-        display: flex;
-        gap: 16px;
-        margin-bottom: 16px;
-    }
-
-    .dealer-meta-box {
-        flex: 1;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        padding: 10px 14px;
-    }
-
-    .dealer-meta-header {
-        font-size: 11px;
-        font-weight: 800;
-        color: #0e2a5c;
-        text-transform: uppercase;
-        letter-spacing: 0.8px;
-        margin-bottom: 6px;
-        border-bottom: 1px solid #e2e8f0;
-        padding-bottom: 4px;
-    }
-
-    .dealer-meta-row {
-        display: flex;
-        justify-content: space-between;
-        font-size: 11.5px;
-        margin-bottom: 3px;
-    }
-
-    .dealer-meta-row:last-child {
-        margin-bottom: 0;
-    }
-
-    .dealer-meta-label {
-        color: #64748b;
-        font-weight: 600;
-    }
-
-    .dealer-meta-val {
+    .dealer-compact-val {
         color: #0f172a;
-        font-weight: 700;
-        text-align: right;
+        font-weight: 800;
     }
 
     /* 3. Product Table */
@@ -558,99 +434,40 @@
 </style>
 
 <div class="dealer-invoice-wrapper">
-    <!-- ==================== 1. HEADER ==================== -->
-    <div class="dealer-header-grid">
-        <!-- Left: Dealer / Store Identity -->
-        <div class="dealer-brand-col">
-            <div class="dealer-logo-wrap">
-                <span class="dealer-brand-name">{{ $business_name }}</span>
-            </div>
-            <div class="dealer-brand-details">
-                <div><strong>Branch:</strong> {{ $location_name }}</div>
-                <div><i class="fa fa-map-marker-alt"></i> {{ $business_address }}</div>
-                <div><i class="fa fa-phone"></i> {{ $business_mobile }}</div>
-                <div><i class="fa fa-envelope"></i> {{ $business_email }}</div>
-            </div>
-        </div>
-
-        <!-- Right: Invoice Metadata Navy Card -->
-        <div class="dealer-info-card">
-            <div class="dealer-info-card-title">INVOICE</div>
-            <div class="dealer-info-row">
-                <span class="dealer-info-label">Invoice No. :</span>
-                <span class="dealer-info-val">{{ $invoice_no }}</span>
-            </div>
-            <div class="dealer-info-row">
-                <span class="dealer-info-label">Invoice Date :</span>
-                <span class="dealer-info-val">{{ $invoice_date }}</span>
-            </div>
-            <div class="dealer-info-row">
-                <span class="dealer-info-label">Invoice Time :</span>
-                <span class="dealer-info-val">{{ $invoice_time }}</span>
-            </div>
-            <div class="dealer-info-row" style="margin-top: 4px;">
-                <span class="dealer-info-label">Status :</span>
-                <span>
-                    @if(strtolower($payment_status) == 'paid')
-                        <span class="dealer-status-badge">PAID</span>
-                    @elseif(strtolower($payment_status) == 'partial')
-                        <span class="dealer-status-badge status-partial">PARTIAL</span>
-                    @else
-                        <span class="dealer-status-badge status-due">DUE</span>
-                    @endif
-                </span>
-            </div>
-        </div>
+    <!-- ==================== 1. STORE HEADER ==================== -->
+    <div class="dealer-store-header">
+        <div class="dealer-brand-name">{{ $business_name }}</div>
+        @if(!empty($business_address))
+            <div class="dealer-brand-address">{{ $business_address }}</div>
+        @endif
+        @if(!empty($business_mobile) && $business_mobile !== '—')
+            <div class="dealer-brand-mobile">Mobile: {{ $business_mobile }}</div>
+        @endif
     </div>
 
-    <!-- Centered Document Title -->
-    <div class="dealer-doc-title-wrap">
-        <span class="dealer-doc-title">INVOICE</span>
-    </div>
-
-    <!-- ==================== 2. CUSTOMER & SALES INFORMATION ==================== -->
-    <div class="dealer-meta-grid">
-        <!-- Left: BILL TO -->
-        <div class="dealer-meta-box">
-            <div class="dealer-meta-header">BILL TO</div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Customer Name:</span>
-                <span class="dealer-meta-val">{{ $customer_name }}</span>
+    <!-- ==================== 2. DSR & INVOICE INFORMATION ==================== -->
+    <div class="dealer-compact-meta">
+        <!-- Left: DSR (Buyer) Info -->
+        <div class="dealer-compact-col">
+            <div class="dealer-compact-row">
+                <span class="dealer-compact-label">DSR Name:</span>
+                <span class="dealer-compact-val">{{ $dsr_name }}</span>
             </div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Mobile:</span>
-                <span class="dealer-meta-val">{{ $customer_mobile }}</span>
-            </div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Address:</span>
-                <span class="dealer-meta-val">{{ $customer_address }}</span>
-            </div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Customer Due:</span>
-                <span class="dealer-meta-val" style="color: {{ $customer_due > 0 ? '#dc2626' : '#059669' }}; font-weight: 800;">
-                    {{ $currency_symbol }} {{ number_format($customer_due, 2) }}
-                </span>
+            <div class="dealer-compact-row">
+                <span class="dealer-compact-label">Mobile:</span>
+                <span class="dealer-compact-val">{{ $dsr_mobile }}</span>
             </div>
         </div>
 
-        <!-- Right: SALES INFORMATION -->
-        <div class="dealer-meta-box">
-            <div class="dealer-meta-header">SALES INFORMATION</div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Sales Person:</span>
-                <span class="dealer-meta-val">{{ $sales_person }}</span>
+        <!-- Right: Invoice Info -->
+        <div class="dealer-compact-col dealer-compact-col-right">
+            <div class="dealer-compact-row">
+                <span class="dealer-compact-label">Invoice No.:</span>
+                <span class="dealer-compact-val">{{ $invoice_no }}</span>
             </div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">DSR ID:</span>
-                <span class="dealer-meta-val">{{ $dsr_id }}</span>
-            </div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Company:</span>
-                <span class="dealer-meta-val">{{ $company_name }}</span>
-            </div>
-            <div class="dealer-meta-row">
-                <span class="dealer-meta-label">Price Level:</span>
-                <span class="dealer-meta-val">{{ $price_level }}</span>
+            <div class="dealer-compact-row">
+                <span class="dealer-compact-label">Invoice Date:</span>
+                <span class="dealer-compact-val">{{ $invoice_date }}</span>
             </div>
         </div>
     </div>
@@ -659,12 +476,15 @@
     <table class="dealer-table">
         <thead>
             <tr>
-                <th style="width: 5%; text-align: center;">SL</th>
-                <th style="width: 33%; text-align: left;">PRODUCT / SKU / UNIT</th>
-                <th style="width: 14%; text-align: center;">BATCH / PACK</th>
+                <th style="width: 4%; text-align: center;">SL</th>
+                <th style="width: {{ $total_free_qty > 0 ? '29%' : '33%' }}; text-align: left;">PRODUCT / SKU / UNIT</th>
+                <th style="width: 13%; text-align: center;">BATCH / PACK</th>
                 <th style="width: 8%; text-align: right;">QTY</th>
-                <th style="width: 9%; text-align: right;">RETURN QTY</th>
+                <th style="width: 8%; text-align: right;">RETURN QTY</th>
                 <th style="width: 8%; text-align: right;">SOLD QTY</th>
+                @if($total_free_qty > 0)
+                    <th style="width: 7%; text-align: right;">FREE QTY</th>
+                @endif
                 <th style="width: 11%; text-align: right;">UNIT PRICE ({{ $currency_symbol }})</th>
                 <th style="width: 12%; text-align: right;">LINE TOTAL ({{ $currency_symbol }})</th>
             </tr>
@@ -675,6 +495,7 @@
                     @php
                         $qty_num = (float) str_replace(',', '', $line['quantity_uf'] ?? ($line['quantity'] ?? 0));
                         $ret_num = (float) str_replace(',', '', $line['quantity_returned'] ?? 0);
+                        $free_num = (float) str_replace(',', '', $line['free_quantity_uf'] ?? ($line['free_quantity'] ?? 0));
                         $sold_num = (float) str_replace(',', '', $line['sold_quantity_uf'] ?? ($line['sold_quantity'] ?? ($qty_num - $ret_num)));
                         $unit_pr = (float) str_replace(',', '', $line['unit_price_inc_tax_uf'] ?? ($line['unit_price_inc_tax'] ?? ($line['unit_price'] ?? 0)));
                         $line_tot = (float) str_replace(',', '', $line['line_total_uf'] ?? ($line['line_total'] ?? ($sold_num * $unit_pr)));
@@ -706,13 +527,18 @@
                         <td style="text-align: right; font-weight: 600;">{{ number_format($qty_num, 2) }}</td>
                         <td style="text-align: right;" class="qty-return">{{ number_format($ret_num, 2) }}</td>
                         <td style="text-align: right;" class="qty-sold">{{ number_format($sold_num, 2) }}</td>
+                        @if($total_free_qty > 0)
+                            <td style="text-align: right; color: {{ $free_num > 0 ? '#059669' : '#94a3b8' }}; font-weight: {{ $free_num > 0 ? '800' : '500' }};">
+                                {{ $free_num > 0 ? '+' . number_format($free_num, 2) : '0.00' }}
+                            </td>
+                        @endif
                         <td style="text-align: right;">{{ number_format($unit_pr, 2) }}</td>
                         <td style="text-align: right; font-weight: 800; color: #0f172a;">{{ number_format($line_total_exact, 2) }}</td>
                     </tr>
                 @endforeach
             @else
                 <tr>
-                    <td colspan="8" style="text-align: center; padding: 14px; color: #64748b;">No products in this invoice</td>
+                    <td colspan="{{ $total_free_qty > 0 ? 9 : 8 }}" style="text-align: center; padding: 14px; color: #64748b;">No products in this invoice</td>
                 </tr>
             @endif
 
@@ -722,6 +548,9 @@
                 <td style="text-align: right;">{{ number_format($total_qty, 2) }}</td>
                 <td style="text-align: right;" class="qty-return">{{ number_format($total_ret_qty, 2) }}</td>
                 <td style="text-align: right;" class="qty-sold">{{ number_format($total_sold_qty, 2) }}</td>
+                @if($total_free_qty > 0)
+                    <td style="text-align: right; color: #059669; font-weight: 800;">+{{ number_format($total_free_qty, 2) }}</td>
+                @endif
                 <td></td>
                 <td style="text-align: right; font-size: 12px; font-weight: 900;">{{ number_format($gross_subtotal, 2) }}</td>
             </tr>
@@ -749,6 +578,12 @@
                             <td style="color: #475569; font-weight: 600;">Total Sold Quantity</td>
                             <td class="text-right qty-sold">{{ number_format($total_sold_qty, 2) }}</td>
                         </tr>
+                        @if($total_free_qty > 0)
+                        <tr>
+                            <td style="color: #059669; font-weight: 700;">Total Free Quantity (Bonus)</td>
+                            <td class="text-right" style="color: #059669; font-weight: 800;">+{{ number_format($total_free_qty, 2) }}</td>
+                        </tr>
+                        @endif
                         <tr>
                             <td colspan="2"><div class="dealer-divider-dashed"></div></td>
                         </tr>
@@ -855,6 +690,20 @@
                                 @endif
                             </td>
                         </tr>
+
+                        @if($additional_income > 0)
+                        <tr>
+                            <td style="color: #059669; font-weight: 700;">
+                                (+) Additional Income
+                                @if(!empty($additional_income_note))
+                                    <span style="font-size: 10px; color: #64748b; font-weight: 500;">({{ $additional_income_note }})</span>
+                                @endif
+                            </td>
+                            <td class="text-right" style="color: #059669; font-weight: 800;">
+                                +{{ $currency_symbol }} {{ number_format($additional_income, 2) }}
+                            </td>
+                        </tr>
+                        @endif
                     </table>
 
                     <!-- Prominent Total Payable Banner -->

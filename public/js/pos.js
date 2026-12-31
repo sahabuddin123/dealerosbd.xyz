@@ -180,6 +180,10 @@ $(document).ready(function() {
 
     set_default_customer();
 
+    if (typeof window.PosLiveDueSync !== 'undefined') {
+        window.PosLiveDueSync.init();
+    }
+
     if ($('#search_product').length) {
         //Add Product
         $('#search_product')
@@ -380,6 +384,41 @@ $(document).ready(function() {
         pos_total_row();
 
         adjustComboQty(tr);
+    });
+
+    // Free / Bonus Quantity handler (deducted from stock, ৳0 billed to customer)
+    $('table#pos_table tbody').on('change input', 'input.pos_free_quantity', function() {
+        var tr = $(this).closest('tr.product_row');
+        var free_qty = __read_number($(this));
+        if (isNaN(free_qty) || free_qty < 0) {
+            free_qty = 0;
+            __write_number($(this), 0);
+        }
+
+        var qtyEl = tr.find('input.pos_quantity');
+        var allow_overselling = qtyEl.data('allow-overselling');
+        var qty_available = parseFloat(qtyEl.data('qty_available'));
+        if (allow_overselling === false || allow_overselling === 'false') {
+            if (!isNaN(qty_available)) {
+                var multiplier = parseFloat(tr.find('input.base_unit_multiplier').val()) || 1;
+                var entered_qty = __read_number(qtyEl);
+                var return_qty = __read_number(tr.find('input.pos_return_quantity'));
+                if (return_qty < 0) return_qty = 0;
+                if (return_qty > entered_qty) return_qty = entered_qty;
+                var sold = Math.max(0, entered_qty - return_qty);
+                var max_free_in_unit = Math.max(0, (qty_available / multiplier) - sold);
+                if (free_qty > max_free_in_unit + 0.0001) {
+                    free_qty = Math.floor(max_free_in_unit * 100) / 100;
+                    __write_number($(this), free_qty);
+                    if (typeof toastr !== 'undefined') {
+                        toastr.warning('Insufficient stock for Free Qty. Max Free allowed with current Sold Qty: ' + __number_f(free_qty));
+                    }
+                }
+            }
+        }
+
+        tr.find('.pos-free-qty-wrap').toggleClass('has-free', free_qty > 0);
+        pos_total_row();
     });
 
     //If change in unit price update price including tax and line total
@@ -583,11 +622,46 @@ $(document).ready(function() {
     );
 
     //Remove row on click on remove row
-    $('table#pos_table tbody').on('click', 'i.pos_remove_row', function() {
+    $('table#pos_table tbody').on('click', 'button.pos_remove_row, i.pos_remove_row', function(e) {
+        e.stopPropagation();
         $(this)
-            .parents('tr')
+            .closest('tr.product_row')
             .remove();
         pos_total_row();
+    });
+
+    //Remove all 0-qty rows in one click
+    $(document).on('click', '#pos_clear_zero_qty_btn', function() {
+        var removed = 0;
+        $('table#pos_table tbody tr.product_row').each(function() {
+            if (!posIsRowActive($(this))) {
+                $(this).remove();
+                removed++;
+            }
+        });
+        pos_total_row();
+        if (removed > 0 && typeof toastr !== 'undefined') {
+            toastr.info('Removed ' + removed + ' zero-quantity row(s) from the list.');
+        }
+    });
+
+    // Bulk load all products for a selected Brand or Company into POS with default qty = 0 & free = 0
+    $(document).on('change', '#pos_bulk_load_selector', function() {
+        var selectedVal = $(this).val();
+        if (selectedVal) {
+            posLoadBulkProducts(selectedVal);
+        }
+    });
+
+    $(document).on('click', '#pos_bulk_load_btn', function() {
+        var selectedVal = $('#pos_bulk_load_selector').val();
+        if (!selectedVal) {
+            if (typeof toastr !== 'undefined') {
+                toastr.warning('Please select a Brand or Company first.');
+            }
+            return;
+        }
+        posLoadBulkProducts(selectedVal);
     });
 
     //Cancel the invoice
@@ -606,9 +680,10 @@ $(document).ready(function() {
 
     //Save invoice as draft
     $('button#pos-draft').click(function() {
-        //Check if product is present or not.
-        if ($('table#pos_table tbody').find('.product_row').length <= 0) {
-            toastr.warning(LANG.no_products_added);
+        //Check if active product (qty > 0 or free > 0) is present.
+        if (posGetActiveRowCount() <= 0) {
+            var totalRows = $('table#pos_table tbody').find('.product_row').length;
+            toastr.warning(totalRows > 0 ? 'Please enter quantity or free quantity (> 0) for at least one product.' : LANG.no_products_added);
             return false;
         }
 
@@ -617,7 +692,9 @@ $(document).ready(function() {
             return;
         }
 
+        var $disabledZeroInputs = posDisableZeroQtyRows();
         var data = pos_form_obj.serialize();
+        posRestoreZeroQtyRows($disabledZeroInputs);
         data = data + '&status=draft';
         var url = pos_form_obj.attr('action');
 
@@ -630,6 +707,9 @@ $(document).ready(function() {
             success: function(result) {
                 enable_pos_form_actions();
                 if (result.success == 1) {
+                    if (typeof window.PosLiveDueSync !== 'undefined') {
+                        window.PosLiveDueSync.onSavedToDb();
+                    }
                     reset_pos_form();
                     toastr.success(result.msg);
                 } else {
@@ -641,9 +721,10 @@ $(document).ready(function() {
 
     //Save invoice as Quotation
     $('button#pos-quotation').click(function() {
-        //Check if product is present or not.
-        if ($('table#pos_table tbody').find('.product_row').length <= 0) {
-            toastr.warning(LANG.no_products_added);
+        //Check if active product (qty > 0 or free > 0) is present.
+        if (posGetActiveRowCount() <= 0) {
+            var totalRows = $('table#pos_table tbody').find('.product_row').length;
+            toastr.warning(totalRows > 0 ? 'Please enter quantity or free quantity (> 0) for at least one product.' : LANG.no_products_added);
             return false;
         }
 
@@ -652,7 +733,9 @@ $(document).ready(function() {
             return;
         }
 
+        var $disabledZeroInputs = posDisableZeroQtyRows();
         var data = pos_form_obj.serialize();
+        posRestoreZeroQtyRows($disabledZeroInputs);
         data = data + '&status=quotation';
         var url = pos_form_obj.attr('action');
 
@@ -665,6 +748,9 @@ $(document).ready(function() {
             success: function(result) {
                 enable_pos_form_actions();
                 if (result.success == 1) {
+                    if (typeof window.PosLiveDueSync !== 'undefined') {
+                        window.PosLiveDueSync.onSavedToDb();
+                    }
                     reset_pos_form();
                     toastr.success(result.msg);
 
@@ -681,9 +767,10 @@ $(document).ready(function() {
 
     //Finalize invoice, open payment modal
     $('button#pos-finalize').click(function() {
-        //Check if product is present or not.
-        if ($('table#pos_table tbody').find('.product_row').length <= 0) {
-            toastr.warning(LANG.no_products_added);
+        //Check if active product (qty > 0 or free > 0) is present.
+        if (posGetActiveRowCount() <= 0) {
+            var totalRows = $('table#pos_table tbody').find('.product_row').length;
+            toastr.warning(totalRows > 0 ? 'Please enter quantity or free quantity (> 0) for at least one product.' : LANG.no_products_added);
             return false;
         }
 
@@ -712,9 +799,10 @@ $(document).ready(function() {
     //Finalize without showing payment options
     $('button.pos-express-finalize').click(function() {
 
-        //Check if product is present or not.
-        if ($('table#pos_table tbody').find('.product_row').length <= 0) {
-            toastr.warning(LANG.no_products_added);
+        //Check if active product (qty > 0 or free > 0) is present.
+        if (posGetActiveRowCount() <= 0) {
+            var totalRows = $('table#pos_table tbody').find('.product_row').length;
+            toastr.warning(totalRows > 0 ? 'Please enter quantity or free quantity (> 0) for at least one product.' : LANG.no_products_added);
             return false;
         }
 
@@ -859,7 +947,14 @@ $(document).ready(function() {
     });
 
     pos_form_validator = pos_form_obj.validate({
+        ignore: ':hidden, .pos-row-zero :input',
         submitHandler: function(form) {
+            if (posGetActiveRowCount() <= 0) {
+                var totalRows = $('table#pos_table tbody').find('.product_row').length;
+                toastr.warning(totalRows > 0 ? 'Please enter quantity or free quantity (> 0) for at least one product.' : LANG.no_products_added);
+                return false;
+            }
+
             // var total_payble = __read_number($('input#final_total_input'));
             // var total_paying = __read_number($('input#total_paying_input'));
             var cnf = true;
@@ -888,8 +983,8 @@ $(document).ready(function() {
             }
 
             var is_msp_valid = true;
-            //Validate minimum selling price if hidden
-            $('.pos_unit_price_inc_tax').each( function(){
+            //Validate minimum selling price if hidden (active rows only)
+            $('table#pos_table tbody tr.product_row:not(.pos-row-zero) .pos_unit_price_inc_tax').each( function(){
                 if (!$(this).is(":visible") && $(this).data('rule-min-value')) {
                     var val = __read_number($(this));
                     var error_msg_td = $(this).closest('tr').find('.pos_line_total_text').closest('td');
@@ -909,7 +1004,9 @@ $(document).ready(function() {
             if (cnf) {
                 disable_pos_form_actions();
 
+                var $disabledZeroInputs = posDisableZeroQtyRows();
                 var data = $(form).serialize();
+                posRestoreZeroQtyRows($disabledZeroInputs);
                 data = data + '&status=final';
                 var url = $(form).attr('action');
                 $.ajax({
@@ -924,6 +1021,10 @@ $(document).ready(function() {
                             }
                             $('#modal_payment').modal('hide');
                             toastr.success(result.msg);
+
+                            if (typeof window.PosLiveDueSync !== 'undefined') {
+                                window.PosLiveDueSync.onSavedToDb();
+                            }
 
                             reset_pos_form();
 
@@ -1142,6 +1243,30 @@ $(document).ready(function() {
         var current_val = __read_number($('#return_adjustment_amount'));
         __write_number($('#return_adjustment_amount_modal'), current_val);
         $('#return_adjustment_amount_modal').focus().select();
+    });
+
+    // Update Additional Income (SR Extra Collection) from Modal
+    $(document).on('click', 'button#posEditAdditionalIncomeModalUpdate', function() {
+        $('div#posEditAdditionalIncomeModal').modal('hide');
+        var val = __read_number($('#additional_income_amount_modal'));
+        if (isNaN(val) || val < 0) val = 0;
+        __write_number($('#additional_income_amount'), val);
+        $('#additional_income_note').val($.trim($('#additional_income_note_modal').val() || ''));
+        pos_total_row();
+    });
+
+    $(document).on('keydown', '#additional_income_amount_modal, #additional_income_note_modal', function(e) {
+        if (e.which === 13) {
+            e.preventDefault();
+            $('button#posEditAdditionalIncomeModalUpdate').trigger('click');
+        }
+    });
+
+    $(document).on('shown.bs.modal', '#posEditAdditionalIncomeModal', function() {
+        var current_val = __read_number($('#additional_income_amount'));
+        __write_number($('#additional_income_amount_modal'), current_val);
+        $('#additional_income_note_modal').val($('#additional_income_note').val() || '');
+        $('#additional_income_amount_modal').focus().select();
     });
 
     $(document).on('click', '.add_new_customer', function() {
@@ -2092,23 +2217,190 @@ function pos_each_row(row_obj) {
     __write_number(row_obj.find('input.item_tax'), unit_price_inc_tax - discounted_unit_price);
 }
 
+function posIsRowActive($tr) {
+    var qty = __read_number($tr.find('input.pos_quantity'));
+    var free = __read_number($tr.find('input.pos_free_quantity'));
+    if (isNaN(qty)) qty = 0;
+    if (isNaN(free)) free = 0;
+    return (qty > 0 || free > 0);
+}
+
+function posGetActiveRowCount() {
+    var activeCount = 0;
+    $('table#pos_table tbody tr.product_row').each(function() {
+        if (posIsRowActive($(this))) {
+            activeCount++;
+        }
+    });
+    return activeCount;
+}
+
+function posDisableZeroQtyRows() {
+    var $toDisable = $();
+    $('table#pos_table tbody tr.product_row').each(function() {
+        var $tr = $(this);
+        if (!posIsRowActive($tr)) {
+            $tr.addClass('pos-row-zero').removeClass('pos-row-active');
+            $tr.find('.pos-cart-card').addClass('pos-row-zero').removeClass('pos-row-active');
+            $toDisable = $toDisable.add($tr.find(':input:not(:disabled)'));
+        }
+    });
+    $toDisable.prop('disabled', true);
+    return $toDisable;
+}
+
+function posRestoreZeroQtyRows($disabledInputs) {
+    if ($disabledInputs && $disabledInputs.length > 0) {
+        $disabledInputs.prop('disabled', false);
+    }
+}
+
+function posLoadBulkProducts(selectedVal) {
+    var parts = String(selectedVal || '').split(':');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        return;
+    }
+
+    var filter_type = parts[0];
+    var filter_id = parts[1];
+    var location_id = $('input#location_id').val();
+    if (!location_id) {
+        if (typeof toastr !== 'undefined') {
+            toastr.error('Business location not selected.');
+        }
+        return;
+    }
+
+    var existing_variation_ids = [];
+    $('table#pos_table tbody tr.product_row input.row_variation_id').each(function() {
+        var vid = $(this).val();
+        if (vid) existing_variation_ids.push(vid);
+    });
+
+    var price_group = '';
+    if ($('#price_group').length > 0 && $('#price_group').val() !== '') {
+        price_group = parseInt($('#price_group').val());
+    }
+    if ($('#default_price_group').length > 0 && price_group === '') {
+        price_group = $('#default_price_group').val();
+    }
+    if ($('#types_of_service_price_group').length > 0 && $('#types_of_service_price_group').val()) {
+        price_group = $('#types_of_service_price_group').val();
+    }
+
+    var $btn = $('#pos_bulk_load_btn');
+    var $sel = $('#pos_bulk_load_selector');
+    var origBtnHtml = $btn.html();
+    $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i>');
+    $sel.prop('disabled', true);
+
+    $.ajax({
+        method: 'GET',
+        url: '/sells/pos/get-bulk-products',
+        data: {
+            filter_type: filter_type,
+            filter_id: filter_id,
+            location_id: location_id,
+            customer_id: $('select#customer_id').val() || '',
+            price_group: price_group,
+            price_type: $('#pos_price_type_tier').length > 0 ? $('#pos_price_type_tier').val() : 'tp',
+            start_row_count: parseInt($('input#product_row_count').val(), 10) || 0,
+            existing_variation_ids: existing_variation_ids,
+            is_direct_sell: ($('input[name="is_direct_sale"]').length > 0 && $('input[name="is_direct_sale"]').val() == 1) ? 'true' : 'false',
+            is_serial_no: ($('input[name="is_serial_no"]').length > 0 && $('input[name="is_serial_no"]').val() == 1) ? 'true' : 'false',
+            is_sales_order: ($('#sale_type').length && $('#sale_type').val() == 'sales_order') ? 'true' : 'false',
+            disable_qty_alert: $('#disable_qty_alert').length ? 'true' : 'false'
+        },
+        dataType: 'json',
+        success: function(result) {
+            if (result && result.success) {
+                if (result.count > 0 && result.html) {
+                    var $tbody = $('table#pos_table tbody');
+                    var prevRowCount = $tbody.find('tr.product_row').length;
+                    $tbody.append(result.html);
+                    $('input#product_row_count').val(result.next_row_count);
+                    pos_total_row();
+
+                    var $firstNewRow = $tbody.find('tr.product_row').eq(prevRowCount);
+                    if ($firstNewRow.length > 0) {
+                        var $firstQty = $firstNewRow.find('input.pos_quantity');
+                        if ($firstQty.length > 0) {
+                            $firstQty.focus().select();
+                        }
+                    }
+
+                    if (typeof toastr !== 'undefined') {
+                        var msg = 'Loaded ' + result.count + ' products (' + result.label + ') with Qty = 0 & Free = 0.';
+                        if (result.skipped > 0) {
+                            msg += ' (' + result.skipped + ' already in cart)';
+                        }
+                        toastr.success(msg);
+                    }
+                } else if (result.total_found > 0 && result.skipped > 0) {
+                    if (typeof toastr !== 'undefined') {
+                        toastr.info('All ' + result.total_found + ' products of ' + result.label + ' are already in POS.');
+                    }
+                } else {
+                    if (typeof toastr !== 'undefined') {
+                        toastr.warning(result.msg || 'No active products found.');
+                    }
+                }
+
+                // If a company was loaded and header Company filter is empty, auto-link it
+                if (filter_type === 'company' && $('#pos_dealership_company_id').length > 0 && !$('#pos_dealership_company_id').val()) {
+                    $('#pos_dealership_company_id').val(filter_id).trigger('change');
+                }
+            } else if (typeof toastr !== 'undefined') {
+                toastr.error((result && result.msg) ? result.msg : 'Failed to load products.');
+            }
+        },
+        error: function() {
+            if (typeof toastr !== 'undefined') {
+                toastr.error('Failed to load products. Please try again.');
+            }
+        },
+        complete: function() {
+            $btn.prop('disabled', false).html(origBtnHtml);
+            $sel.prop('disabled', false);
+        }
+    });
+}
+
 function pos_total_row() {
     var total_quantity = 0;
     var total_return_quantity = 0;
     var total_sold_quantity = 0;
-    var total_items_count = $('table#pos_table tbody tr.product_row').length;
+    var total_free_quantity = 0;
+    var total_rows_count = $('table#pos_table tbody tr.product_row').length;
+    var active_items_count = 0;
+    var zero_rows_count = 0;
     var price_total = get_subtotal();
 
     $('table#pos_table tbody tr.product_row').each(function() {
-        var row_qty = __read_number($(this).find('input.pos_quantity'));
-        var row_ret = __read_number($(this).find('input.pos_return_quantity'));
-        if (row_ret < 0) row_ret = 0;
+        var $tr = $(this);
+        var row_qty = __read_number($tr.find('input.pos_quantity'));
+        var row_ret = __read_number($tr.find('input.pos_return_quantity'));
+        var row_free = __read_number($tr.find('input.pos_free_quantity'));
+        if (isNaN(row_qty) || row_qty < 0) row_qty = 0;
+        if (isNaN(row_ret) || row_ret < 0) row_ret = 0;
         if (row_ret > row_qty) row_ret = row_qty;
+        if (isNaN(row_free) || row_free < 0) row_free = 0;
         var row_sold = Math.max(0, row_qty - row_ret);
+
+        var is_active = (row_qty > 0 || row_free > 0);
+        $tr.toggleClass('pos-row-active', is_active).toggleClass('pos-row-zero', !is_active);
+        $tr.find('.pos-cart-card').toggleClass('pos-row-active', is_active).toggleClass('pos-row-zero', !is_active);
+        if (is_active) {
+            active_items_count++;
+        } else {
+            zero_rows_count++;
+            $tr.find('label.error').remove();
+        }
 
         total_quantity += row_qty;
         total_return_quantity += row_ret;
         total_sold_quantity += row_sold;
+        total_free_quantity += row_free;
     });
 
     // updating shipping charges
@@ -2128,14 +2420,30 @@ function pos_total_row() {
         $(this).html(__number_f(total_sold_quantity));
     });
 
-    $('span.total_items_count, .total_items_count').each(function() {
-        $(this).html(total_items_count);
+    $('span.total_free_quantity, .total_free_quantity').each(function() {
+        $(this).html(__number_f(total_free_quantity));
     });
+
+    $('span.total_items_count, .total_items_count').each(function() {
+        $(this).html(active_items_count);
+    });
+
+    // Update bulk-load active summary badge & 1-click remove 0-qty button
+    if (zero_rows_count > 0) {
+        $('#pos_loaded_summary_badge')
+            .text('Selling: ' + active_items_count + ' / ' + total_rows_count + ' loaded')
+            .removeClass('hide');
+        $('#pos_clear_zero_qty_btn').removeClass('hide');
+        $('#pos_clear_zero_qty_btn .pos_zero_qty_count').text(zero_rows_count);
+    } else {
+        $('#pos_loaded_summary_badge').addClass('hide');
+        $('#pos_clear_zero_qty_btn').addClass('hide');
+    }
 
     $('span.price_total, .price_total').html(__currency_trans_from_en(price_total, false));
 
-    // Show or hide empty cart state
-    if (total_items_count === 0) {
+    // Show or hide empty cart state (only when 0 rows exist at all)
+    if (total_rows_count === 0) {
         $('#pos_empty_cart_state').show();
     } else {
         $('#pos_empty_cart_state').hide();
@@ -2158,8 +2466,8 @@ $(document).on('click', '#pos_btn_add_product', function() {
     $('#search_product').focus().select();
 });
 
-// Recalculate totals when products damage, return adjustment, dealer discount, or company discount changes
-$(document).on('input keyup change', '#products_damage_amount, #return_adjustment_amount, #discount_amount, #discount_type, #company_discount_value, #company_discount_type, #shipping_charges', function() {
+// Recalculate totals when products damage, return adjustment, additional income, dealer discount, or company discount changes
+$(document).on('input keyup change', '#products_damage_amount, #return_adjustment_amount, #additional_income_amount, #discount_amount, #discount_type, #company_discount_value, #company_discount_type, #shipping_charges', function() {
     if (typeof pos_total_row === 'function') {
         pos_total_row();
     }
@@ -2275,7 +2583,17 @@ function calculate_billing_details(price_total) {
     }
     $('#total_return_adjustment_display').text(__currency_trans_from_en(return_adjustment_amount, true));
 
-    var total_payable = price_total - discount - company_discount_amount + order_tax + shipping_charges + packing_charge + additional_expense - damage_amount - return_adjustment_amount;
+    var additional_income_amount = 0;
+    if ($('input#additional_income_amount').length > 0) {
+        additional_income_amount = __read_number($('input#additional_income_amount'));
+        if (isNaN(additional_income_amount) || additional_income_amount < 0) additional_income_amount = 0;
+    }
+    if ($('#total_additional_income_display').length > 0) {
+        var ai_prefix = additional_income_amount > 0 ? '+' : '';
+        $('#total_additional_income_display').text(ai_prefix + __currency_trans_from_en(additional_income_amount, true));
+    }
+
+    var total_payable = price_total - discount - company_discount_amount + order_tax + shipping_charges + packing_charge + additional_expense + additional_income_amount - damage_amount - return_adjustment_amount;
     total_payable = Math.max(0, total_payable);
 
     var rounding_multiple = $('#amount_rounding_method').val() ? parseFloat($('#amount_rounding_method').val()) : 0;
@@ -2398,6 +2716,11 @@ function calculate_balance_due() {
 
     __highlight(bal_due * -1, $('span.balance_due'));
     __highlight(change_return * -1, $('span.change_return_span'));
+
+    if (typeof window.PosLiveDueSync !== 'undefined') {
+        window.PosLiveDueSync.onTotalsChanged();
+    }
+
     // store payment details
     saveFormDataToLocalStorage();
 }
@@ -2412,9 +2735,12 @@ function isValidPosForm() {
         $(error).insertAfter($('select#customer_id').parent('div'));
     }
 
-    if ($('tr.product_row').length == 0) {
+    if ($('tr.product_row').length == 0 || posGetActiveRowCount() == 0) {
         flag = false;
-        error = '<span class="error">' + LANG.no_products + '</span>';
+        var noProdMsg = $('tr.product_row').length > 0
+            ? 'Please enter quantity or free quantity (> 0) for at least one product.'
+            : LANG.no_products;
+        error = '<span class="error">' + noProdMsg + '</span>';
         $(error).insertAfter($('input#search_product').parent('div'));
     }
 
@@ -2448,6 +2774,12 @@ function reset_pos_form(){
 	$('tr.product_row').remove();
 	$('span.total_quantity, span.price_total, span#total_discount, span#order_tax, span#total_payable, span#shipping_charges_amount').text(0);
 	$('span.total_payable_span', 'span.total_paying', 'span.balance_due').text(0);
+	if ($('#pos_bulk_load_selector').length > 0) {
+		$('#pos_bulk_load_selector').val('').trigger('change.select2');
+	}
+	$('#pos_loaded_summary_badge').addClass('hide');
+	$('#pos_clear_zero_qty_btn').addClass('hide');
+	$('#pos_empty_cart_state').show();
 
 	$('#modal_payment').find('.remove_payment_row').each( function(){
 		$(this).closest('.payment_row').remove();
@@ -2472,6 +2804,13 @@ function reset_pos_form(){
 	__write_number($('input#shipping_charges'), $('input#shipping_charges').data('default'));
 	$('input#shipping_details').val($('input#shipping_details').data('default'));
     $('input#shipping_address, input#shipping_status, input#delivered_to').val('');
+
+    //Reset additional income
+    if ($('input#additional_income_amount').length > 0) {
+        __write_number($('input#additional_income_amount'), 0);
+        $('input#additional_income_note').val('');
+        $('#total_additional_income_display').text(__currency_trans_from_en(0, true));
+    }
 	if($('input#is_recurring').length > 0){
 		$('input#is_recurring').iCheck('update');
 	};
@@ -2503,8 +2842,12 @@ function reset_pos_form(){
     } 
 
     //reset contact due
-    $('.contact_due_text').find('span').text('');
+    $('.contact_due_text').find('.contact_due_amount, span:first').text('');
+    $('.contact_due_text').find('.contact_due_live_delta').text('');
     $('.contact_due_text').addClass('hide');
+    if (typeof window.PosLiveDueSync !== 'undefined') {
+        window.PosLiveDueSync.onReset();
+    }
 
     $(document).trigger('sell_form_reset');
 
@@ -3376,7 +3719,529 @@ $(document).on('submit', 'form#add_expense_modal_form', function(e) {
     });
 });
 
+/**
+ * Live Customer Due Calculator & Multi-Tab Sync Engine
+ * - Immediately updates Customer Due when products, returns, dealer/company discounts,
+ *   damage amount, return adjustment, shipping, tax, or payments change.
+ * - Synchronizes unsaved live deltas AND saved DB updates across 2, 3, or any number of
+ *   open POS tabs for the same customer via localStorage + BroadcastChannel.
+ */
+window.PosLiveDueSync = (function() {
+    var DRAFTS_KEY = 'dealeros_pos_live_due_drafts_v1';
+    var DB_SIGNAL_KEY = 'dealeros_pos_due_db_signal_v1';
+    var CHANNEL_NAME = 'dealeros_pos_live_due_v1';
+    var STALE_MS = 45000;
+    var HEARTBEAT_MS = 15000;
+    var FOCUS_REFRESH_THROTTLE_MS = 2000;
+
+    var tabId = 'tab_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9);
+    var channel = null;
+    var initialized = false;
+    var listenersBound = false;
+    var heartbeatTimer = null;
+    var lastFocusFetchAt = 0;
+    var currentFetchToken = 0;
+
+    var state = {
+        isEdit: false,
+        txId: '',
+        invoiceNo: '',
+        originalContactId: '',
+        txSavedDue: 0,
+        contactId: '',
+        dbDueRaw: 0,
+        hasDbDue: false,
+        currentDelta: 0,
+        currentInvoiceDue: 0
+    };
+
+    function getDraftKey() {
+        return state.txId ? ('tx:' + state.txId) : ('new:' + tabId);
+    }
+
+    function getCurrentContactId() {
+        var cid = $('select#customer_id').val();
+        if (!cid) cid = $('#default_customer_id').val();
+        if (!cid && state.isEdit) cid = $('#pos_edit_original_contact_id').val();
+        return cid ? String(cid) : '';
+    }
+
+    function getCurrentInvoiceDue() {
+        var totalPayable = __read_number($('#final_total_input'));
+        var totalPaying = __read_number($('#total_paying_input'));
+        if (isNaN(totalPayable)) totalPayable = 0;
+        if (isNaN(totalPaying)) totalPaying = 0;
+        var due = totalPayable - totalPaying;
+        if (due < 0 || Math.abs(due) < 0.05) {
+            return 0;
+        }
+        return due;
+    }
+
+    function readDrafts() {
+        try {
+            var raw = localStorage.getItem(DRAFTS_KEY);
+            if (!raw) return {};
+            var parsed = JSON.parse(raw);
+            return (parsed && typeof parsed === 'object') ? parsed : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function writeDrafts(drafts) {
+        try {
+            localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+        } catch (e) {
+            // ignore storage quota/privacy errors
+        }
+    }
+
+    function pruneDrafts(drafts) {
+        var now = Date.now();
+        var changed = false;
+        for (var k in drafts) {
+            if (!Object.prototype.hasOwnProperty.call(drafts, k)) continue;
+            var item = drafts[k];
+            if (!item || typeof item !== 'object' || !item.updatedAt || (item.tabId !== tabId && (now - item.updatedAt) > STALE_MS)) {
+                delete drafts[k];
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    function postMsg(payload) {
+        if (channel) {
+            try {
+                channel.postMessage(payload);
+            } catch (e) {}
+        }
+    }
+
+    function saveMyDraft() {
+        var drafts = readDrafts();
+        pruneDrafts(drafts);
+        var key = getDraftKey();
+
+        for (var k in drafts) {
+            if (Object.prototype.hasOwnProperty.call(drafts, k) && k !== key && drafts[k] && drafts[k].tabId === tabId) {
+                delete drafts[k];
+            }
+        }
+
+        if (state.contactId && Math.abs(state.currentDelta) >= 0.005) {
+            drafts[key] = {
+                tabId: tabId,
+                contactId: state.contactId,
+                txId: state.txId || null,
+                invoiceNo: state.invoiceNo || (state.txId ? ('#' + state.txId) : 'New'),
+                delta: Math.round(state.currentDelta * 10000) / 10000,
+                currentDue: Math.round(state.currentInvoiceDue * 10000) / 10000,
+                updatedAt: Date.now()
+            };
+        } else {
+            if (drafts[key] && (drafts[key].tabId === tabId || !state.contactId)) {
+                delete drafts[key];
+            }
+        }
+
+        // Handle customer switch on an existing saved invoice: deduct savedDue from original customer
+        var origKey = state.txId ? ('tx_moved_out:' + state.txId) : null;
+        if (origKey) {
+            if (state.isEdit && state.originalContactId && state.contactId && state.originalContactId !== state.contactId && Math.abs(state.txSavedDue) >= 0.005) {
+                drafts[origKey] = {
+                    tabId: tabId,
+                    contactId: state.originalContactId,
+                    txId: state.txId,
+                    invoiceNo: state.invoiceNo || ('#' + state.txId),
+                    delta: -Math.round(state.txSavedDue * 10000) / 10000,
+                    currentDue: 0,
+                    updatedAt: Date.now()
+                };
+            } else if (drafts[origKey] && drafts[origKey].tabId === tabId) {
+                delete drafts[origKey];
+            }
+        }
+
+        writeDrafts(drafts);
+        postMsg({
+            type: 'draft_changed',
+            contactId: state.contactId,
+            originalContactId: state.originalContactId,
+            tabId: tabId,
+            ts: Date.now()
+        });
+    }
+
+    function removeMyDraft(broadcast) {
+        var drafts = readDrafts();
+        var removed = false;
+        var key = getDraftKey();
+        for (var k in drafts) {
+            if (!Object.prototype.hasOwnProperty.call(drafts, k)) continue;
+            if (drafts[k] && (drafts[k].tabId === tabId || k === key)) {
+                delete drafts[k];
+                removed = true;
+            }
+        }
+        if (removed) {
+            writeDrafts(drafts);
+            if (broadcast !== false) {
+                postMsg({
+                    type: 'draft_changed',
+                    contactId: state.contactId,
+                    originalContactId: state.originalContactId,
+                    tabId: tabId,
+                    ts: Date.now()
+                });
+            }
+        }
+    }
+
+    function formatCurrency(val) {
+        if (typeof __currency_trans_from_en === 'function') {
+            return __currency_trans_from_en(val, true);
+        }
+        return parseFloat(val || 0).toFixed(2);
+    }
+
+    function render() {
+        var $dueWrap = $('.contact_due_text');
+        if ($dueWrap.length === 0) return;
+
+        var $amountSpan = $dueWrap.find('.contact_due_amount');
+        if ($amountSpan.length === 0) {
+            $amountSpan = $dueWrap.find('span').first();
+        }
+        var $deltaSpan = $dueWrap.find('.contact_due_live_delta');
+
+        if (!state.contactId) {
+            $amountSpan.text('');
+            $deltaSpan.text('');
+            $dueWrap.addClass('hide').removeAttr('title');
+            return;
+        }
+
+        var drafts = readDrafts();
+        var pruned = pruneDrafts(drafts);
+        if (pruned) {
+            writeDrafts(drafts);
+        }
+
+        var myKey = getDraftKey();
+        var totalDelta = 0;
+        var changedCount = 0;
+        var breakdownLines = [];
+
+        for (var k in drafts) {
+            if (!Object.prototype.hasOwnProperty.call(drafts, k)) continue;
+            var entry = drafts[k];
+            if (!entry || String(entry.contactId) !== String(state.contactId)) continue;
+            if (k === myKey) continue; // use live in-memory delta for this tab
+            var d = parseFloat(entry.delta) || 0;
+            if (Math.abs(d) >= 0.005) {
+                totalDelta += d;
+                changedCount++;
+                var signOther = d > 0 ? '+' : '-';
+                breakdownLines.push('Inv ' + (entry.invoiceNo || k) + ': ' + signOther + formatCurrency(Math.abs(d)));
+            }
+        }
+
+        if (Math.abs(state.currentDelta) >= 0.005) {
+            totalDelta += state.currentDelta;
+            changedCount++;
+            var signMe = state.currentDelta > 0 ? '+' : '-';
+            var myLabel = state.invoiceNo ? ('Inv ' + state.invoiceNo) : 'Current';
+            breakdownLines.unshift(myLabel + ': ' + signMe + formatCurrency(Math.abs(state.currentDelta)));
+        }
+
+        var liveDue = state.dbDueRaw + totalDelta;
+        if (Math.abs(liveDue) < 0.005) {
+            liveDue = 0;
+        }
+
+        var shouldShow = (Math.abs(liveDue) >= 0.005) || (Math.abs(totalDelta) >= 0.005) || (Math.abs(state.dbDueRaw) >= 0.005);
+        if (!shouldShow) {
+            $amountSpan.text('');
+            $deltaSpan.text('');
+            $dueWrap.addClass('hide').removeAttr('title');
+            return;
+        }
+
+        $amountSpan.text(formatCurrency(liveDue));
+        $dueWrap.removeClass('hide');
+
+        if (liveDue <= 0.004) {
+            $dueWrap.removeClass('text-danger').addClass('text-success');
+        } else {
+            $dueWrap.removeClass('text-success').addClass('text-danger');
+        }
+
+        if (Math.abs(totalDelta) >= 0.005) {
+            var sign = totalDelta > 0 ? '+' : '-';
+            var deltaText = '(' + sign + formatCurrency(Math.abs(totalDelta));
+            if (changedCount > 1) {
+                deltaText += ' • ' + changedCount + ' invoices';
+            }
+            deltaText += ')';
+            $deltaSpan
+                .text(deltaText)
+                .css('color', totalDelta < 0 ? '#16a34a' : '#dc2626');
+
+            var tooltip = 'Saved Due: ' + formatCurrency(state.dbDueRaw) +
+                ' | Live Changes: ' + breakdownLines.join(', ') +
+                ' | Updated Due: ' + formatCurrency(liveDue);
+            $dueWrap.attr('title', tooltip);
+        } else {
+            $deltaSpan.text('');
+            $dueWrap.attr('title', 'Total Customer Due: ' + formatCurrency(liveDue));
+        }
+    }
+
+    function fetchDbDue(contactId, silent) {
+        if (!contactId) {
+            state.dbDueRaw = 0;
+            state.hasDbDue = false;
+            render();
+            if (!silent) {
+                $('#pos_btn_today_sales').addClass('hide');
+            }
+            return;
+        }
+        var token = ++currentFetchToken;
+        $.ajax({
+            method: 'get',
+            url: '/get-contact-due/' + contactId,
+            data: { raw: 1 },
+            dataType: 'json',
+            success: function(result) {
+                if (token !== currentFetchToken || String(contactId) !== String(state.contactId)) {
+                    return;
+                }
+                if (result && typeof result.raw !== 'undefined') {
+                    state.dbDueRaw = parseFloat(result.raw) || 0;
+                    state.hasDbDue = true;
+                } else {
+                    state.dbDueRaw = 0;
+                    state.hasDbDue = true;
+                }
+                render();
+                if (!silent) {
+                    $('#pos_btn_today_sales').removeClass('hide');
+                }
+            },
+            error: function() {
+                if (!silent) {
+                    $('#pos_btn_today_sales').removeClass('hide');
+                }
+            }
+        });
+    }
+
+    function bindListeners() {
+        if (listenersBound) return;
+        listenersBound = true;
+
+        if (typeof BroadcastChannel !== 'undefined') {
+            try {
+                channel = new BroadcastChannel(CHANNEL_NAME);
+                channel.onmessage = function(ev) {
+                    var msg = ev && ev.data ? ev.data : null;
+                    if (!msg || msg.tabId === tabId) return;
+                    if (msg.type === 'draft_changed') {
+                        if (!state.contactId || String(msg.contactId) === String(state.contactId) || String(msg.originalContactId) === String(state.contactId)) {
+                            render();
+                        }
+                    } else if (msg.type === 'db_updated') {
+                        if (state.contactId && (msg.contactId === '*' || String(msg.contactId) === String(state.contactId))) {
+                            fetchDbDue(state.contactId, true);
+                        }
+                    }
+                };
+            } catch (e) {
+                channel = null;
+            }
+        }
+
+        window.addEventListener('storage', function(e) {
+            if (!e) return;
+            if (e.key === DRAFTS_KEY) {
+                render();
+            } else if (e.key === DB_SIGNAL_KEY && e.newValue) {
+                try {
+                    var sig = JSON.parse(e.newValue);
+                    if (sig && sig.tabId !== tabId && state.contactId) {
+                        if (sig.contactId === '*' || String(sig.contactId) === String(state.contactId)) {
+                            fetchDbDue(state.contactId, true);
+                        }
+                    }
+                } catch (err) {}
+            }
+        });
+
+        function refreshOnFocus() {
+            if (document.hidden || !state.contactId) return;
+            var now = Date.now();
+            if (now - lastFocusFetchAt < FOCUS_REFRESH_THROTTLE_MS) {
+                render();
+                return;
+            }
+            lastFocusFetchAt = now;
+            fetchDbDue(state.contactId, true);
+        }
+
+        document.addEventListener('visibilitychange', refreshOnFocus);
+        window.addEventListener('focus', refreshOnFocus);
+
+        function cleanupOnUnload() {
+            removeMyDraft(true);
+        }
+        window.addEventListener('pagehide', cleanupOnUnload);
+        window.addEventListener('beforeunload', cleanupOnUnload);
+
+        heartbeatTimer = setInterval(function() {
+            if (state.contactId && Math.abs(state.currentDelta) >= 0.005) {
+                saveMyDraft();
+            }
+        }, HEARTBEAT_MS);
+    }
+
+    function init() {
+        state.isEdit = $('form#edit_pos_sell_form').length > 0;
+        state.txId = state.isEdit ? String($('#pos_edit_transaction_id').val() || '') : '';
+        state.invoiceNo = state.isEdit ? String($('#pos_edit_invoice_no').val() || '') : '';
+        state.originalContactId = state.isEdit ? String($('#pos_edit_original_contact_id').val() || '') : '';
+        state.txSavedDue = state.isEdit ? (parseFloat($('#pos_edit_tx_saved_due').val() || '0') || 0) : 0;
+        state.contactId = getCurrentContactId();
+
+        bindListeners();
+        initialized = true;
+
+        if (state.isEdit) {
+            state.dbDueRaw = parseFloat($('#pos_initial_customer_due_raw').val() || '0') || 0;
+            state.hasDbDue = true;
+            onTotalsChanged();
+            if (state.contactId) {
+                fetchDbDue(state.contactId, true);
+            }
+        } else if (state.contactId) {
+            fetchDbDue(state.contactId, false);
+        }
+    }
+
+    function setContact(contactId) {
+        var newId = contactId ? String(contactId) : '';
+        if (state.contactId && state.contactId !== newId) {
+            removeMyDraft(true);
+        }
+        state.contactId = newId;
+        state.currentDelta = 0;
+
+        if (!initialized) {
+            init();
+            return;
+        }
+
+        if (!newId) {
+            state.dbDueRaw = 0;
+            state.hasDbDue = false;
+            render();
+            $('#pos_btn_today_sales').addClass('hide');
+            return;
+        }
+
+        onTotalsChanged();
+        fetchDbDue(newId, false);
+    }
+
+    function onTotalsChanged() {
+        if (!initialized) return;
+
+        var cid = getCurrentContactId();
+        if (cid && cid !== state.contactId) {
+            state.contactId = cid;
+        }
+
+        var currentDue = getCurrentInvoiceDue();
+        state.currentInvoiceDue = currentDue;
+
+        var effectiveSavedDue = (state.isEdit && state.originalContactId && String(state.contactId) === String(state.originalContactId))
+            ? state.txSavedDue
+            : 0;
+
+        var delta = currentDue - effectiveSavedDue;
+        if (Math.abs(delta) < 0.005) {
+            delta = 0;
+        }
+        state.currentDelta = delta;
+
+        saveMyDraft();
+        render();
+    }
+
+    function onSavedToDb() {
+        var savedContact = state.contactId || getCurrentContactId();
+        var origContact = state.originalContactId;
+
+        removeMyDraft(false);
+        state.currentDelta = 0;
+        if (state.isEdit) {
+            state.txSavedDue = state.currentInvoiceDue;
+            state.originalContactId = savedContact;
+        }
+
+        var signal = {
+            type: 'db_updated',
+            contactId: (origContact && origContact !== savedContact) ? '*' : (savedContact || '*'),
+            txId: state.txId || null,
+            tabId: tabId,
+            ts: Date.now()
+        };
+        try {
+            localStorage.setItem(DB_SIGNAL_KEY, JSON.stringify(signal));
+        } catch (e) {}
+        postMsg(signal);
+
+        if (savedContact) {
+            fetchDbDue(savedContact, true);
+        }
+    }
+
+    function onReset() {
+        removeMyDraft(true);
+        state.currentDelta = 0;
+        state.currentInvoiceDue = 0;
+        if (!state.isEdit) {
+            state.contactId = getCurrentContactId();
+            if (state.contactId) {
+                fetchDbDue(state.contactId, true);
+            } else {
+                state.dbDueRaw = 0;
+                render();
+            }
+        }
+    }
+
+    return {
+        init: init,
+        setContact: setContact,
+        onTotalsChanged: onTotalsChanged,
+        onSavedToDb: onSavedToDb,
+        onReset: onReset,
+        refresh: function() {
+            if (state.contactId) {
+                fetchDbDue(state.contactId, true);
+            }
+        }
+    };
+})();
+
 function get_contact_due(id) {
+    if (typeof window.PosLiveDueSync !== 'undefined') {
+        window.PosLiveDueSync.setContact(id);
+        return;
+    }
     if (!id) {
         $('.contact_due_text').find('span').text('');
         $('.contact_due_text').addClass('hide');
@@ -3771,8 +4636,12 @@ function _real_saveFormDataToLocalStorage() {
     if (form.length === 0) {
         return;
     }
-    // Serialize form data into an array of objects: [{name: 'input_name', value: 'input_value'}, ...]
+    // Serialize active form data only (exclude bulk-loaded 0-qty rows from localStorage)
+    var $disabledZeroForLs = (typeof posDisableZeroQtyRows === 'function') ? posDisableZeroQtyRows() : null;
     let formArray = form.serializeArray();
+    if (typeof posRestoreZeroQtyRows === 'function') {
+        posRestoreZeroQtyRows($disabledZeroForLs);
+    }
 
     // Find if "price_total" already exists in the array
     let priceIndex = formArray.findIndex(item => item.name === "price_total");

@@ -79,6 +79,7 @@
                                             <span class="remote-data" id="closing_stock">
                                                 <i class="fas fa-sync fa-spin fa-fw"></i>
                                             </span>
+                                            <small id="closing_stock_breakdown" class="text-muted" style="display: none; font-size: 11px;"></small>
                                         </td>
                                     </tr>
                                     <tr>
@@ -166,6 +167,7 @@
         $('span.remote-data').each( function() {
             $(this).html(loader);
         });
+        $('#closing_stock_breakdown').hide().text('');
 
         $('table#assets_table tbody#account_balances').html('<tr><td colspan="2"><i class="fas fa-sync fa-spin fa-fw"></i></td></tr>');
         $('table#assets_table tbody#capital_account_balances').html('<tr><td colspan="2"><i class="fas fa-sync fa-spin fa-fw"></i></td></tr>');
@@ -184,6 +186,22 @@
 
                 $('span#closing_stock').text(__currency_trans_from_en(result.closing_stock, true));
                 __write_number($('input#hidden_closing_stock'), result.closing_stock);
+                var bsDmg = parseFloat(result.damage_capital || 0);
+                var bsFg = parseFloat(result.free_goods_amount_capital || 0);
+                if (bsDmg > 0 || bsFg > 0) {
+                    var bsParts = ['Stock: ' + __currency_trans_from_en(result.closing_stock_base, true)];
+                    if (bsDmg > 0) {
+                        bsParts.push('Damage Capital: <strong style="color:#d97706;">' + __currency_trans_from_en(bsDmg, true) + '</strong>');
+                    }
+                    if (bsFg > 0) {
+                        bsParts.push('Free Goods Amt: <strong style="color:#059669;">' + __currency_trans_from_en(bsFg, true) + '</strong>');
+                    }
+                    $('#closing_stock_breakdown')
+                        .html(bsParts.join(' + '))
+                        .show();
+                } else {
+                    $('#closing_stock_breakdown').hide().text('');
+                }
                 var account_balances = result.account_balances;
                 $('table#assets_table tbody#account_balances').html('');
                 for (var key in account_balances) {

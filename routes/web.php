@@ -239,6 +239,7 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::get('/sells/pos/get-product-suggestion', [SellPosController::class, 'getProductSuggestion']);
     Route::get('/sells/pos/get-featured-products/{location_id}', [SellPosController::class, 'getFeaturedProducts']);
     Route::get('/sells/pos/get-customer-today-sales', [SellPosController::class, 'getCustomerTodaySales']);
+    Route::get('/sells/pos/get-bulk-products', [SellPosController::class, 'getBulkProductsForPos']);
     Route::get('/reset-mapping', [SellController::class, 'resetMapping']);
     // pos display screen route
     Route::get('/customer-display', [SellPosController::class, 'posDisplay'])->name('pos_display');
@@ -544,6 +545,10 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
         Route::get('reports/company-stock', [DealershipController::class, 'reportCompanyStock'])->name('reports.company-stock');
         Route::get('reports/company-due-aging', [DealershipController::class, 'reportCompanyDueAging'])->name('reports.company-due-aging');
         Route::get('reports/company-claims-statement', [DealershipController::class, 'reportCompanyClaimsStatement'])->name('reports.company-claims-statement');
+        Route::get('reports/free-goods', [DealershipController::class, 'reportFreeGoods'])->name('reports.free-goods');
+        Route::post('reports/free-goods/receive', [DealershipController::class, 'storeFreeGoodsReturn'])->name('reports.free-goods.receive');
+        Route::delete('reports/free-goods/settlement/{id}', [DealershipController::class, 'destroyFreeGoodsReturn'])->name('reports.free-goods.destroy');
+        Route::get('reports/additional-income', [DealershipController::class, 'reportAdditionalIncome'])->name('reports.additional-income');
     });
 });
 

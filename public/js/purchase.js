@@ -293,7 +293,7 @@ $(document).ready(function() {
         }
     });
 
-    // Bulk Load All Company Products
+    // Bulk Load All Company Products (default quantity = 0 so only rows with qty > 0 are purchased)
     $(document).on('click', '#load_company_products_btn', function() {
         var company_id = $('#purchase_company_id').val();
         var location_id = $('#location_id').val();
@@ -304,7 +304,18 @@ $(document).ready(function() {
             }
             return;
         }
-        var row_count = $('#purchase_entry_table tbody tr').length;
+        var current_row_count = Math.max(
+            parseInt($('#row_count').val(), 10) || 0,
+            $('#purchase_entry_table tbody tr').length
+        );
+        var existing_variation_ids = [];
+        $('#purchase_entry_table tbody .hidden_variation_id').each(function() {
+            var vid = parseInt($(this).val(), 10);
+            if (!isNaN(vid) && vid > 0) {
+                existing_variation_ids.push(vid);
+            }
+        });
+
         var btn = $(this);
         var orig_html = btn.html();
         btn.prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Loading Products...');
@@ -314,20 +325,29 @@ $(document).ready(function() {
             data: {
                 company_id: company_id,
                 location_id: location_id,
-                start_row_count: row_count
+                start_row_count: current_row_count,
+                existing_variation_ids: existing_variation_ids
             },
             dataType: 'json',
             success: function(res) {
                 btn.prop('disabled', false).html(orig_html);
                 if (res.html && res.html.trim() !== '') {
                     $('#purchase_entry_table tbody').append(res.html);
+                    if (typeof res.next_row_count !== 'undefined') {
+                        $('#row_count').val(res.next_row_count);
+                    } else {
+                        $('#row_count').val($('#purchase_entry_table tbody tr').length);
+                    }
                     update_table_total();
                     update_grand_total();
                     update_table_sr_number();
+                    update_purchase_active_rows_ui();
                     if ($('.select2').length > 0) {
                         $('.select2').select2();
                     }
-                    toastr.success(res.count + ' company products loaded successfully into purchase sheet.');
+                    toastr.success(res.count + ' company products loaded with 0 qty. Enter qty only for the products you are purchasing.');
+                } else if (existing_variation_ids.length > 0) {
+                    toastr.info('All products for this company are already loaded in the list.');
                 } else {
                     toastr.info('No products found for this company.');
                 }
@@ -339,7 +359,38 @@ $(document).ready(function() {
         });
     });
 
+    // Clear all 0-qty rows (both Billed Qty and Free Qty are 0) in 1 click
+    $(document).on('click', '#clear_zero_qty_rows_btn', function() {
+        var removed = 0;
+        $('#purchase_entry_table tbody tr').each(function() {
+            var q = __read_number($(this).find('.purchase_quantity'), true);
+            var f = __read_number($(this).find('.purchase_free_quantity'), true);
+            if ((isNaN(q) || q <= 0) && (isNaN(f) || f <= 0)) {
+                $(this).remove();
+                removed++;
+            }
+        });
+        update_table_total();
+        update_grand_total();
+        update_table_sr_number();
+        update_purchase_active_rows_ui();
+        if (removed > 0) {
+            toastr.info(removed + ' zero-quantity row(s) removed.');
+        }
+    });
+
     $(document).on('click', '.remove_purchase_entry_row', function() {
+        var row = $(this).closest('tr');
+        var q = __read_number(row.find('.purchase_quantity'), true);
+        var f = __read_number(row.find('.purchase_free_quantity'), true);
+        if ((isNaN(q) || q <= 0) && (isNaN(f) || f <= 0)) {
+            row.remove();
+            update_table_total();
+            update_grand_total();
+            update_table_sr_number();
+            update_purchase_active_rows_ui();
+            return;
+        }
         swal({
             title: LANG.sure,
             icon: 'warning',
@@ -347,20 +398,46 @@ $(document).ready(function() {
             dangerMode: true,
         }).then(value => {
             if (value) {
-                $(this)
-                    .closest('tr')
-                    .remove();
+                row.remove();
                 update_table_total();
                 update_grand_total();
                 update_table_sr_number();
+                update_purchase_active_rows_ui();
             }
         });
     });
 
-    //On Change of quantity
-    $(document).on('change', '.purchase_quantity', function() {
+    //On Change / Input of Free Qty (Bonus from Company — adds to stock, ৳0 supplier cost)
+    $(document).on('input change', '.purchase_free_quantity', function(e) {
+        var row = $(this).closest('tr');
+        var free_qty = __read_number($(this), true);
+        if (isNaN(free_qty) || free_qty < 0) {
+            free_qty = 0;
+            if (e && e.type === 'change') {
+                __write_number($(this), 0, true);
+            }
+        }
+        row.find('.purchase-free-wrap').toggleClass('has-free', free_qty > 0);
+        update_table_total();
+        update_purchase_active_rows_ui();
+    });
+
+    //On Change / Input of quantity
+    $(document).on('input change', '.purchase_quantity', function(e) {
         var row = $(this).closest('tr');
         var quantity = __read_number($(this), true);
+        if (isNaN(quantity) || quantity < 0) {
+            quantity = 0;
+            if (e && e.type === 'change') {
+                __write_number($(this), 0, true);
+            }
+        }
+        var free_qty = __read_number(row.find('.purchase_free_quantity'), true);
+        if (isNaN(free_qty) || free_qty < 0) free_qty = 0;
+        var is_active = (quantity > 0 || free_qty > 0);
+        row.toggleClass('purchase-row-active', is_active);
+        row.toggleClass('purchase-row-zero', !is_active);
+
         var purchase_before_tax = __read_number(row.find('input.purchase_unit_cost'), true);
         var purchase_after_tax = __read_number(
             row.find('input.purchase_unit_cost_after_tax'),
@@ -387,6 +464,7 @@ $(document).ready(function() {
 
         update_table_total();
         update_grand_total();
+        update_purchase_active_rows_ui();
     });
 
     $(document).on('change', '.purchase_unit_cost_without_discount', function() {
@@ -1052,13 +1130,17 @@ function update_inline_profit_percentage(row) {
 
 function update_table_total() {
     var total_quantity = 0;
+    var total_free_quantity = 0;
     var total_st_before_tax = 0;
     var total_subtotal = 0;
 
     $('#purchase_entry_table tbody')
         .find('tr')
         .each(function() {
-            total_quantity += __read_number($(this).find('.purchase_quantity'), true);
+            var q = __read_number($(this).find('.purchase_quantity'), true);
+            var f = __read_number($(this).find('.purchase_free_quantity'), true);
+            if (!isNaN(q) && q > 0) total_quantity += q;
+            if (!isNaN(f) && f > 0) total_free_quantity += f;
             total_st_before_tax += __read_number(
                 $(this).find('.row_subtotal_before_tax_hidden'),
                 true
@@ -1067,11 +1149,57 @@ function update_table_total() {
         });
 
     $('#total_quantity').text(__number_f(total_quantity, false));
+    if ($('#total_free_quantity').length) {
+        $('#total_free_quantity').text(__number_f(total_free_quantity, false));
+    }
+    if ($('#total_stock_in_quantity').length) {
+        $('#total_stock_in_quantity').text(__number_f(total_quantity + total_free_quantity, false));
+    }
     $('#total_st_before_tax').text(__currency_trans_from_en(total_st_before_tax, true, true));
     __write_number($('input#st_before_tax_input'), total_st_before_tax, true);
 
     $('#total_subtotal').text(__currency_trans_from_en(total_subtotal, true, true));
     __write_number($('input#total_subtotal_input'), total_subtotal, true);
+    update_purchase_active_rows_ui();
+}
+
+function update_purchase_active_rows_ui() {
+    var total_rows = 0;
+    var active_rows = 0;
+    var zero_rows = 0;
+
+    $('#purchase_entry_table tbody tr').each(function() {
+        total_rows++;
+        var q = __read_number($(this).find('.purchase_quantity'), true);
+        var f = __read_number($(this).find('.purchase_free_quantity'), true);
+        var has_qty = (!isNaN(q) && q > 0) || (!isNaN(f) && f > 0);
+        if (has_qty) {
+            active_rows++;
+            $(this).addClass('purchase-row-active').removeClass('purchase-row-zero');
+        } else {
+            zero_rows++;
+            $(this).removeClass('purchase-row-active').addClass('purchase-row-zero');
+        }
+        $(this).find('.purchase-free-wrap').toggleClass('has-free', !isNaN(f) && f > 0);
+    });
+
+    var badge = $('#purchase_active_rows_badge');
+    if (badge.length) {
+        if (total_rows > 0) {
+            badge.text('Purchasing: ' + active_rows + ' / ' + total_rows + ' products').show();
+        } else {
+            badge.hide();
+        }
+    }
+
+    var clearBtn = $('#clear_zero_qty_rows_btn');
+    if (clearBtn.length) {
+        if (zero_rows > 0) {
+            clearBtn.html('<i class="fa fa-filter"></i> Remove 0-Qty Rows (' + zero_rows + ')').show();
+        } else {
+            clearBtn.hide();
+        }
+    }
 }
 
 function update_grand_total() {
@@ -1141,6 +1269,36 @@ $(document).on('click', 'button#submit_purchase_form', function(e) {
         toastr.warning(LANG.no_products_added);
         $('input#search_product').select();
         return false;
+    }
+
+    // Ensure at least one product has Received Qty > 0 or Free Qty > 0, and exclude 0-qty rows from validation & POST payload
+    var zero_qty_rows = [];
+    var positive_qty_count = 0;
+    $('table#purchase_entry_table tbody tr').each(function() {
+        var q = __read_number($(this).find('.purchase_quantity'), true);
+        var f = __read_number($(this).find('.purchase_free_quantity'), true);
+        if ((!isNaN(q) && q > 0) || (!isNaN(f) && f > 0)) {
+            positive_qty_count++;
+        } else {
+            zero_qty_rows.push($(this));
+        }
+    });
+
+    if (positive_qty_count <= 0) {
+        toastr.warning('Please enter Received Qty or Free Qty (> 0) for at least one product.');
+        $('table#purchase_entry_table tbody tr .purchase_quantity').first().focus().select();
+        return false;
+    }
+
+    // Temporarily disable 0-qty row inputs so they are excluded from jQuery validation and POST submission
+    zero_qty_rows.forEach(function($row) {
+        $row.find('input, select, textarea').prop('disabled', true);
+    });
+
+    function restoreZeroQtyRows() {
+        zero_qty_rows.forEach(function($row) {
+            $row.find('input, select, textarea').prop('disabled', false);
+        });
     }
 
     $('form#add_purchase_form').validate({
@@ -1214,6 +1372,7 @@ $(document).on('click', 'button#submit_purchase_form', function(e) {
         if (!is_valid) {
             payment_row.find('.cash_denomination_error').removeClass('hide');
             toastr.error(payment_row.find('.cash_denomination_error').text());
+            restoreZeroQtyRows();
             e.preventDefault();
             return false;
         } else {
@@ -1221,9 +1380,14 @@ $(document).on('click', 'button#submit_purchase_form', function(e) {
         }
     }
 
+    update_table_total();
+    update_grand_total();
+
     if ($('form#add_purchase_form').valid()) {
         $(this).attr('disabled', true);
         $('form#add_purchase_form').submit();
+    } else {
+        restoreZeroQtyRows();
     }
 });
 

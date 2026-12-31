@@ -215,13 +215,16 @@ class HomeController extends Controller
         })->count();
         $total_retailers_count = \App\Contact::where('business_id', $business_id)->whereIn('type', ['customer', 'both'])->count();
 
-        // Total Warehouse Inventory at DP Cost
-        $total_stock_dp_value = \DB::table('products as p')
+        // Total Warehouse Inventory at DP Cost (+ Unsettled Damage Capital)
+        $base_stock_dp_value = floatval(\DB::table('products as p')
             ->join('variations as v', 'p.id', '=', 'v.product_id')
             ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
             ->where('p.business_id', $business_id)
             ->select(\DB::raw('SUM(COALESCE(vld.qty_available, 0) * COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)) as total_val'))
-            ->value('total_val') ?? 0;
+            ->value('total_val') ?? 0);
+        $damage_capital = $this->transactionUtil->getUnsettledDamageCapital($business_id);
+        $free_goods_amount_capital = $this->transactionUtil->getFreeGoodsAmountCapital($business_id);
+        $total_stock_dp_value = $base_stock_dp_value + $damage_capital + $free_goods_amount_capital;
 
         // Today's Pulse
         $today_sales = \App\Transaction::where('business_id', $business_id)
@@ -277,21 +280,18 @@ class HomeController extends Controller
                     END
                 ')) ?? 0);
 
-            $damages = floatval(\DB::table('dealership_claims')
-                ->where('business_id', $business_id)
-                ->where('claim_type', 'damage')
-                ->where('company_id', $comp->id)
-                ->sum('total_claim_amount') ?? 0);
-
-            // Stock in hand for this company
-            $stock_val = \DB::table('products as p')
+            // Stock in hand for this company (DP Cost + Company Unsettled Damage Capital)
+            $stock_val_base = floatval(\DB::table('products as p')
                 ->join('variations as v', 'p.id', '=', 'v.product_id')
                 ->leftJoin('variation_location_details as vld', 'v.id', '=', 'vld.variation_id')
                 ->where('p.business_id', $business_id)
                 ->where(function($q) use ($comp) {
                     $q->where('p.company_id', $comp->id)->orWhere('p.brand_id', $comp->id);
                 })
-                ->sum(\DB::raw('COALESCE(vld.qty_available, 0) * COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)')) ?? 0;
+                ->sum(\DB::raw('COALESCE(vld.qty_available, 0) * COALESCE(NULLIF(v.dp, 0), v.default_purchase_price, 0)')) ?? 0);
+            $comp_damage_capital = $this->transactionUtil->getUnsettledDamageCapital($business_id, null, null, null, null, $comp->id);
+            $comp_free_goods_capital = $this->transactionUtil->getFreeGoodsAmountCapital($business_id, null, null, null, $comp->id);
+            $stock_val = $stock_val_base + $comp_damage_capital + $comp_free_goods_capital;
 
             $sales = floatval($line_sales->total_sales ?? 0);
             $cogs = floatval($line_sales->total_cogs ?? 0);
@@ -303,7 +303,7 @@ class HomeController extends Controller
                 'name' => $comp->name,
                 'code' => $comp->code,
                 'total_sales' => $sales,
-                'total_subsidies' => $subsidies + $damages,
+                'total_subsidies' => $subsidies,
                 'stock_val' => $stock_val,
                 'gross_profit' => $gross_profit,
                 'margin_pct' => round($margin, 2),
@@ -367,6 +367,9 @@ class HomeController extends Controller
             'total_dsrs_count',
             'total_retailers_count',
             'total_stock_dp_value',
+            'base_stock_dp_value',
+            'damage_capital',
+            'free_goods_amount_capital',
             'today_sales',
             'today_invoices_count',
             'top_companies',
@@ -813,17 +816,27 @@ class HomeController extends Controller
 
                 $model_id = $request->input('model_id');
                 $model = ltrim((string) $request->input('model_type'), '\\');
+                $model_media_type = $request->input('model_media_type');
+
                 $allowed_models = [
-                    'App\Transaction', 'App\TransactionPayment', 'App\DocumentAndNote',
-                    'App\Product', 'App\Variation', 'App\Contact', 'App\User', 'App\Business',
-                    'Modules\Essentials\Entities\Document', 'Modules\Essentials\Entities\EssentialsTodoComment',
-                    'Modules\Essentials\Entities\ToDo', 'Modules\Project\Entities\ProjectTask',
+                    'App\Transaction',
+                    'App\TransactionPayment',
+                    'App\DocumentAndNote',
+                    'App\Product',
+                    'App\Variation',
+                    'App\Contact',
+                    'App\User',
+                    'App\Business',
+                    'Modules\Essentials\Entities\Document',
+                    'Modules\Essentials\Entities\EssentialsTodoComment',
+                    'Modules\Essentials\Entities\ToDo',
+                    'Modules\Project\Entities\ProjectTask',
                     'Modules\Repair\Entities\JobSheet',
                 ];
+
                 if (! in_array($model, $allowed_models, true) || ! class_exists($model)) {
                     abort(403, 'Unauthorized model type.');
                 }
-                $model_media_type = $request->input('model_media_type');
 
                 DB::beginTransaction();
 

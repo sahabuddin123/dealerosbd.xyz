@@ -261,6 +261,7 @@ class SellPosController extends Controller
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
         $dealership_companies = \App\DealershipCompany::forDropdown($business_id, true);
+        $bulk_brands = Brands::where('business_id', $business_id)->orderBy('name', 'asc')->pluck('name', 'id');
         $dsrs = User::dsrDropdown($business_id, true);
 
         return view('sale_pos.create')
@@ -279,6 +280,7 @@ class SellPosController extends Controller
                 'commission_agent',
                 'categories',
                 'brands',
+                'bulk_brands',
                 'pos_settings',
                 'change_return',
                 'types',
@@ -395,6 +397,25 @@ class SellPosController extends Controller
             }
 
             if (!empty($input['products'])) {
+                // Auto-exclude any bulk-loaded rows where both Sell Qty and Free Qty are 0
+                $input['products'] = array_values(array_filter($input['products'], function ($p_line) {
+                    $qty_val = isset($p_line['quantity']) ? (float) $this->productUtil->num_uf($p_line['quantity']) : 0.0;
+                    $free_val = isset($p_line['free_quantity']) ? (float) $this->productUtil->num_uf($p_line['free_quantity']) : 0.0;
+                    return ($qty_val > 0 || $free_val > 0);
+                }));
+
+                if (empty($input['products'])) {
+                    $output = [
+                        'success' => 0,
+                        'msg' => 'Please enter quantity or free quantity (> 0) for at least one product.',
+                    ];
+                    if (!$is_direct_sale) {
+                        return $output;
+                    } else {
+                        return redirect()->back()->with('status', $output);
+                    }
+                }
+
                 $business_id = $request->session()->get('user.business_id');
 
                 //Check if subscribed or not, then check for users quota
@@ -422,7 +443,8 @@ class SellPosController extends Controller
                             $multiplier = !empty($p_line['base_unit_multiplier']) ? (float)$p_line['base_unit_multiplier'] : 1;
                             $req_qty = $this->productUtil->num_uf($p_line['quantity']) * $multiplier;
                             $ret_qty = !empty($p_line['return_quantity']) ? ($this->productUtil->num_uf($p_line['return_quantity']) * $multiplier) : 0;
-                            $net_req = $req_qty - $ret_qty;
+                            $free_qty = !empty($p_line['free_quantity']) ? (max(0, $this->productUtil->num_uf($p_line['free_quantity'])) * $multiplier) : 0;
+                            $net_req = max(0, $req_qty - $ret_qty) + $free_qty;
 
                             if ($net_req > 0) {
                                 $vld = \App\VariationLocationDetails::where('variation_id', $p_line['variation_id'])
@@ -615,7 +637,11 @@ class SellPosController extends Controller
                             if (!empty($product['base_unit_multiplier'])) {
                                 $decrease_return = $decrease_return * $product['base_unit_multiplier'];
                             }
-                            $decrease_qty = $decrease_qty - $decrease_return;
+                            $decrease_free = ! empty($product['free_quantity']) ? max(0, $this->productUtil->num_uf($product['free_quantity'])) : 0;
+                            if (!empty($product['base_unit_multiplier'])) {
+                                $decrease_free = $decrease_free * $product['base_unit_multiplier'];
+                            }
+                            $decrease_qty = max(0, $decrease_qty - $decrease_return) + $decrease_free;
 
                         if ($product['enable_stock']) {
                             $this->productUtil->decreaseProductQuantity(
@@ -991,6 +1017,7 @@ class SellPosController extends Controller
                 'transaction_sell_lines.quantity as quantity_ordered',
                 'transaction_sell_lines.quantity_returned',
                 'transaction_sell_lines.sold_quantity',
+                'transaction_sell_lines.free_quantity',
                 'transaction_sell_lines.sell_line_note as sell_line_note',
                 'transaction_sell_lines.parent_sell_line_id',
                 'transaction_sell_lines.lot_no_line_id',
@@ -1000,8 +1027,8 @@ class SellPosController extends Controller
                 'units.id as unit_id',
                 'transaction_sell_lines.sub_unit_id',
 
-                //qty_available not added when negative to avoid max quanity getting decreased in edit and showing error in max quantity validation
-                DB::raw('IF(vld.qty_available > 0, vld.qty_available + transaction_sell_lines.quantity, transaction_sell_lines.quantity) AS qty_available')
+                //qty_available includes existing sold + free quantity for final invoices so edit validation reflects true available stock
+                DB::raw('IF(vld.qty_available > 0, vld.qty_available + GREATEST(0, transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0)) + COALESCE(transaction_sell_lines.free_quantity, 0), GREATEST(0, transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0)) + COALESCE(transaction_sell_lines.free_quantity, 0)) AS qty_available')
             )
             ->get();
         if (!empty($sell_details)) {
@@ -1014,7 +1041,8 @@ class SellPosController extends Controller
                     unset($sell_details[$key]);
                 } else {
                     if ($transaction->status != 'final') {
-                        $actual_qty_avlbl = $value->qty_available - $value->quantity_ordered;
+                        $line_stock_out = max(0, (float)$value->quantity_ordered - (float)($value->quantity_returned ?? 0)) + (float)($value->free_quantity ?? 0);
+                        $actual_qty_avlbl = $value->qty_available - $line_stock_out;
                         $sell_details[$key]->qty_available = $actual_qty_avlbl;
                         $value->qty_available = $actual_qty_avlbl;
                     }
@@ -1175,22 +1203,33 @@ class SellPosController extends Controller
 
         $invoice_layouts = InvoiceLayout::forDropdown($business_id);
 
-        $customer_due = $this->transactionUtil->getContactDue($transaction->contact_id, $transaction->business_id);
+        $customer_due_raw = (float) $this->transactionUtil->getContactDue($transaction->contact_id, $transaction->business_id);
 
-        $customer_due = $customer_due != 0 ? $this->transactionUtil->num_f($customer_due, true) : '';
+        $customer_due = $customer_due_raw != 0 ? $this->transactionUtil->num_f($customer_due_raw, true) : '';
+
+        $tx_saved_due = 0.0;
+        if ($transaction->status === 'final' && $transaction->type === 'sell') {
+            $tx_net_paid = \App\TransactionPayment::where('transaction_id', $transaction->id)
+                ->where('business_id', $transaction->business_id)
+                ->selectRaw('COALESCE(SUM(IF(is_return = 1, -1 * amount, amount)), 0) as net_paid')
+                ->value('net_paid');
+            $tx_saved_due = max(0.0, round((float) $transaction->final_total - (float) $tx_net_paid, 4));
+        }
 
         //Added check because $users is of no use if enable_contact_assign if false
         $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
+        $dealership_companies = \App\DealershipCompany::forDropdown($business_id, true);
+        $bulk_brands = Brands::where('business_id', $business_id)->orderBy('name', 'asc')->pluck('name', 'id');
         $only_payment = request()->segment(2) == 'payment';
 
         return view('sale_pos.edit')
             ->with(compact('business_details', 'taxes', 'payment_types', 'walk_in_customer',
                 'sell_details', 'transaction', 'payment_lines', 'location_printer_type', 'shortcuts',
                 'commission_agent', 'categories', 'pos_settings', 'change_return', 'types', 'customer_groups',
-                'brands', 'accounts', 'waiters', 'redeem_details', 'edit_price', 'edit_discount',
+                'brands', 'bulk_brands', 'dealership_companies', 'accounts', 'waiters', 'redeem_details', 'edit_price', 'edit_discount',
                 'shipping_statuses', 'warranties', 'sub_type', 'pos_module_data', 'invoice_schemes',
                 'default_invoice_schemes', 'invoice_layouts', 'featured_products', 'customer_due',
-                'users', 'only_payment'));
+                'customer_due_raw', 'tx_saved_due', 'users', 'only_payment'));
     }
 
     /**
@@ -1245,6 +1284,25 @@ class SellPosController extends Controller
 
                 if ($transaction_before->is_direct_sale == 1) {
                     $is_direct_sale = true;
+                }
+
+                // Auto-exclude any rows where both Sell Qty and Free Qty are 0
+                $input['products'] = array_values(array_filter($input['products'], function ($p_line) {
+                    $qty_val = isset($p_line['quantity']) ? (float) $this->productUtil->num_uf($p_line['quantity']) : 0.0;
+                    $free_val = isset($p_line['free_quantity']) ? (float) $this->productUtil->num_uf($p_line['free_quantity']) : 0.0;
+                    return ($qty_val > 0 || $free_val > 0);
+                }));
+
+                if (empty($input['products'])) {
+                    $output = [
+                        'success' => 0,
+                        'msg' => 'Please enter quantity or free quantity (> 0) for at least one product.',
+                    ];
+                    if (!$is_direct_sale) {
+                        return $output;
+                    } else {
+                        return redirect()->back()->with('status', $output);
+                    }
                 }
 
                 $sales_order_ids = $transaction_before->sales_order_ids ?? [];
@@ -1407,14 +1465,15 @@ class SellPosController extends Controller
                             $multiplier = !empty($p_line['base_unit_multiplier']) ? (float)$p_line['base_unit_multiplier'] : 1;
                             $req_qty = $this->productUtil->num_uf($p_line['quantity']) * $multiplier;
                             $ret_qty = !empty($p_line['return_quantity']) ? ($this->productUtil->num_uf($p_line['return_quantity']) * $multiplier) : 0;
-                            $net_req = $req_qty - $ret_qty;
+                            $free_qty = !empty($p_line['free_quantity']) ? (max(0, $this->productUtil->num_uf($p_line['free_quantity'])) * $multiplier) : 0;
+                            $net_req = max(0, $req_qty - $ret_qty) + $free_qty;
 
                             // If existing line from this transaction, compute the delta to see if more stock is requested
                             $existing_qty = 0;
                             if (!empty($p_line['transaction_sell_lines_id'])) {
                                 $existing_sl = \App\TransactionSellLine::find($p_line['transaction_sell_lines_id']);
                                 if (!empty($existing_sl)) {
-                                    $existing_qty = (float)$existing_sl->quantity;
+                                    $existing_qty = max(0, (float)$existing_sl->quantity - (float)($existing_sl->quantity_returned ?? 0)) + (float)($existing_sl->free_quantity ?? 0);
                                 }
                             }
                             $delta_req = $net_req - $existing_qty;
@@ -1998,6 +2057,300 @@ class SellPosController extends Controller
     }
 
     /**
+     * Bulk-load all active products for a selected Brand or Dealership Company into POS
+     * with default Sell Quantity = 0 and Free Quantity = 0.
+     *
+     * @param  \Illuminate\Http\Request  $request
+     * @return \Illuminate\Http\JsonResponse
+     */
+    public function getBulkProductsForPos(Request $request)
+    {
+        if (! auth()->user()->can('sell.create') && ! auth()->user()->can('sell.update') && ! auth()->user()->can('direct_sell.access') && ! auth()->user()->can('so.create')) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        try {
+            $business_id = $request->session()->get('user.business_id');
+            $filter_type = $request->input('filter_type'); // 'brand' or 'company'
+            $filter_id = (int) $request->input('filter_id');
+            $location_id = (int) $request->input('location_id');
+            $row_count = (int) $request->input('start_row_count', 0);
+
+            if (empty($filter_id) || !in_array($filter_type, ['brand', 'company'], true)) {
+                return response()->json([
+                    'success' => false,
+                    'msg' => 'Please select a valid Brand or Company.',
+                ]);
+            }
+
+            if (empty($location_id) || ! BusinessLocation::where('business_id', $business_id)->where('id', $location_id)->exists()) {
+                return response()->json([
+                    'success' => false,
+                    'msg' => 'Valid business location is required.',
+                ]);
+            }
+
+            $existing_variation_ids = array_map('intval', (array) $request->input('existing_variation_ids', []));
+            $existing_map = array_flip($existing_variation_ids);
+
+            $filter_label = '';
+            if ($filter_type === 'brand') {
+                $brand_row = Brands::where('business_id', $business_id)->find($filter_id);
+                $filter_label = $brand_row ? $brand_row->name : 'Brand';
+            } else {
+                $company_row = \App\DealershipCompany::where('business_id', $business_id)->find($filter_id);
+                $filter_label = $company_row ? $company_row->name : 'Company';
+            }
+
+            $query = Variation::join('products as p', 'variations.product_id', '=', 'p.id')
+                ->join('product_variations as pv', 'variations.product_variation_id', '=', 'pv.id')
+                ->join('product_locations as pl', 'pl.product_id', '=', 'p.id')
+                ->leftJoin('variation_location_details as vld', function ($join) use ($location_id) {
+                    $join->on('variations.id', '=', 'vld.variation_id')
+                        ->where('vld.location_id', '=', $location_id);
+                })
+                ->leftJoin('units', 'p.unit_id', '=', 'units.id')
+                ->leftJoin('units as u', 'p.secondary_unit_id', '=', 'u.id')
+                ->leftJoin('brands', function ($join) {
+                    $join->on('p.brand_id', '=', 'brands.id')
+                        ->whereNull('brands.deleted_at');
+                })
+                ->where('p.business_id', $business_id)
+                ->where('p.type', '!=', 'modifier')
+                ->where('p.is_inactive', 0)
+                ->where(function ($q) {
+                    $q->where('p.not_for_selling', 0)
+                        ->orWhereNull('p.not_for_selling');
+                })
+                ->where('pl.location_id', $location_id);
+
+            if ($filter_type === 'brand') {
+                $query->where('p.brand_id', $filter_id);
+            } else {
+                $query->where('p.company_id', $filter_id);
+            }
+
+            $products = $query->select(
+                DB::raw("IF(pv.is_dummy = 0, CONCAT(p.name, ' (', pv.name, ':', variations.name, ')'), p.name) AS product_name"),
+                'p.id as product_id',
+                'p.brand_id',
+                'p.category_id',
+                'p.tax as tax_id',
+                'p.enable_stock',
+                'p.enable_sr_no',
+                'p.type as product_type',
+                'p.name as product_actual_name',
+                'p.warranty_id',
+                'p.image as product_image',
+                'pv.name as product_variation_name',
+                'pv.is_dummy as is_dummy',
+                'variations.name as variation_name',
+                'variations.sub_sku',
+                'p.barcode_type',
+                'p.company_id',
+                DB::raw('COALESCE(vld.qty_available, 0) as qty_available'),
+                'variations.default_sell_price',
+                'variations.default_purchase_price',
+                'variations.sell_price_inc_tax',
+                'variations.mrp',
+                'variations.dp',
+                'variations.tp',
+                'variations.id as variation_id',
+                'variations.combo_variations',
+                'units.short_name as unit',
+                'units.id as unit_id',
+                'units.allow_decimal as unit_allow_decimal',
+                'u.short_name as second_unit',
+                'brands.name as brand'
+            )
+            ->groupBy('variations.id')
+            ->orderBy('p.name', 'asc')
+            ->orderBy('variations.id', 'asc')
+            ->get();
+
+            $total_found = $products->count();
+            if ($total_found === 0) {
+                return response()->json([
+                    'success' => true,
+                    'html' => '',
+                    'count' => 0,
+                    'total_found' => 0,
+                    'skipped' => 0,
+                    'next_row_count' => $row_count,
+                    'label' => $filter_label,
+                    'msg' => "No active products found for {$filter_label}.",
+                ]);
+            }
+
+            // Shared context computed once for speed
+            $business_details = $this->businessUtil->getDetails($business_id);
+            $pos_settings = empty($business_details->pos_settings)
+                ? $this->businessUtil->defaultPosSettings()
+                : json_decode($business_details->pos_settings, true);
+
+            if ($request->input('disable_qty_alert') === 'true') {
+                $pos_settings['allow_overselling'] = true;
+            }
+
+            $is_direct_sell = $request->input('is_direct_sell') === 'true';
+            $is_serial_no = $request->input('is_serial_no') === 'true';
+            $is_sales_order = $request->input('is_sales_order') === 'true';
+
+            $customer_id = $request->input('customer_id', null);
+            $cg = $this->contactUtil->getCustomerGroup($business_id, $customer_id);
+            $cg_percent = (empty($cg) || empty($cg->amount) || $cg->price_calculation_type != 'percentage') ? 0 : (float) $cg->amount;
+            $is_cg = !empty($cg->id);
+
+            $price_group = $request->input('price_group');
+            $price_type = $request->input('price_type', 'tp');
+
+            $tax_dropdown = TaxRate::forBusinessDropdown($business_id, true, true);
+            $enabled_modules = $this->transactionUtil->allModulesEnabled();
+            $warranties = $this->__getwarranties();
+            $lot_enabled = ($request->session()->get('business.enable_lot_number') == 1
+                || $request->session()->get('business.enable_product_expiry') == 1);
+
+            $waiters = [];
+            if ($this->productUtil->isModuleEnabled('service_staff') && !empty($pos_settings['inline_service_staff'])) {
+                $waiters = $this->productUtil->serviceStaffDropdown($business_id, $location_id);
+            }
+
+            if ($is_direct_sell) {
+                $edit_discount = auth()->user()->can('edit_product_discount_from_sale_screen');
+                $edit_price = auth()->user()->can('edit_product_price_from_sale_screen');
+            } else {
+                $edit_discount = auth()->user()->can('edit_product_discount_from_pos_screen');
+                $edit_price = auth()->user()->can('edit_product_price_from_pos_screen');
+            }
+
+            // Batch-load variation media in 1 query
+            $variation_ids = $products->pluck('variation_id')->all();
+            $media_by_variation = Variation::with('media')
+                ->whereIn('id', $variation_ids)
+                ->get()
+                ->mapWithKeys(function ($v) {
+                    return [$v->id => $v->media];
+                });
+
+            $html = '';
+            $added_count = 0;
+            $skipped_count = 0;
+            $purchase_line_id = null;
+            $so_line = null;
+            $last_sell_line = null;
+            $quantity = 0;
+
+            foreach ($products as $product) {
+                if (isset($existing_map[(int) $product->variation_id])) {
+                    $skipped_count++;
+                    continue;
+                }
+
+                $row_count++;
+                $product->media = $media_by_variation->get($product->variation_id, collect());
+                $product->quantity_ordered = 0;
+                $product->free_quantity = 0;
+                $product->return_quantity = 0;
+                $product->secondary_unit_quantity = 0;
+                $product->qty_available = (float) ($product->qty_available ?? 0);
+                $product->formatted_qty_available = $this->productUtil->num_f($product->qty_available, false, null, true);
+
+                if ($product->product_type == 'combo' && !empty($product->combo_variations)) {
+                    $product->qty_available = $this->productUtil->calculateComboQuantity($location_id, $product->combo_variations);
+                    $product->formatted_qty_available = $this->productUtil->num_f($product->qty_available, false, null, true);
+                    $product->combo_products = $this->productUtil->calculateComboDetails($location_id, $product->combo_variations);
+                }
+
+                // Customer group percentage adjustment
+                if ($cg_percent != 0) {
+                    $product->default_sell_price = $product->default_sell_price + ($cg_percent * $product->default_sell_price / 100);
+                    $product->sell_price_inc_tax = $product->sell_price_inc_tax + ($cg_percent * $product->sell_price_inc_tax / 100);
+                }
+
+                // Price group override
+                if (!empty($price_group)) {
+                    $variation_group_prices = $this->productUtil->getVariationGroupPrice($product->variation_id, $price_group, $product->tax_id);
+                    if (!empty($variation_group_prices['price_inc_tax'])) {
+                        $product->sell_price_inc_tax = $variation_group_prices['price_inc_tax'];
+                        $product->default_sell_price = $variation_group_prices['price_exc_tax'];
+                    }
+                }
+
+                // Dealership Multi-Tier Price Level (MRP / DP / TP)
+                if (!empty($price_type)) {
+                    if ($price_type == 'mrp' && !empty($product->mrp) && $product->mrp > 0) {
+                        $product->sell_price_inc_tax = $product->mrp;
+                        $product->default_sell_price = $product->mrp;
+                    } elseif ($price_type == 'dp' && !empty($product->dp) && $product->dp > 0) {
+                        $product->sell_price_inc_tax = $product->dp;
+                        $product->default_sell_price = $product->dp;
+                    } elseif ($price_type == 'tp' && !empty($product->tp) && $product->tp > 0) {
+                        $product->sell_price_inc_tax = $product->tp;
+                        $product->default_sell_price = $product->tp;
+                    }
+                }
+
+                $lot_numbers = [];
+                if ($lot_enabled) {
+                    $lot_number_obj = $this->transactionUtil->getLotNumbersFromVariation($product->variation_id, $business_id, $location_id, true);
+                    foreach ($lot_number_obj as $lot_number) {
+                        $lot_number->qty_formated = $this->productUtil->num_f($lot_number->qty_available);
+                        $lot_numbers[] = $lot_number;
+                    }
+                }
+                $product->lot_numbers = $lot_numbers;
+
+                $sub_units = $this->productUtil->getSubUnits($business_id, $product->unit_id, false, $product->product_id);
+                $discount = $this->productUtil->getProductDiscount($product, $business_id, $location_id, $is_cg, $price_group, $product->variation_id);
+                $warranty_id = $product->warranty_id ?? null;
+
+                $html .= view('sale_pos.product_row')
+                    ->with(compact(
+                        'product',
+                        'row_count',
+                        'tax_dropdown',
+                        'enabled_modules',
+                        'pos_settings',
+                        'sub_units',
+                        'discount',
+                        'waiters',
+                        'edit_discount',
+                        'edit_price',
+                        'purchase_line_id',
+                        'warranties',
+                        'warranty_id',
+                        'quantity',
+                        'is_direct_sell',
+                        'so_line',
+                        'is_sales_order',
+                        'last_sell_line',
+                        'is_serial_no'
+                    ))
+                    ->render();
+
+                $added_count++;
+            }
+
+            return response()->json([
+                'success' => true,
+                'html' => $html,
+                'count' => $added_count,
+                'total_found' => $total_found,
+                'skipped' => $skipped_count,
+                'next_row_count' => $row_count,
+                'label' => $filter_label,
+            ]);
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . ' Line:' . $e->getLine() . ' Message:' . $e->getMessage());
+
+            return response()->json([
+                'success' => false,
+                'msg' => trans('messages.something_went_wrong'),
+            ]);
+        }
+    }
+
+    /**
      * Returns the HTML row for a payment in POS
      *
      * @param  \Illuminate\Http\Request  $request
@@ -2412,6 +2765,14 @@ class SellPosController extends Controller
     {
         try {
             $transaction = Transaction::with(['business'])->find($id);
+            if (empty($transaction)) {
+                abort(404);
+            }
+
+            $gateway = (string) $request->gateway;
+            if (! in_array($gateway, ['stripe', 'razorpay'], true)) {
+                abort(400, 'Invalid payment gateway.');
+            }
 
             $transaction_before = $transaction->replicate();
 
@@ -2420,9 +2781,6 @@ class SellPosController extends Controller
             $paid_amount = $this->transactionUtil->getTotalPaid($transaction->id);
             $total_payable = $transaction->final_total - $paid_amount;
 
-            if (empty($transaction)) { abort(404); }
-            $gateway = (string) $request->gateway;
-            if (! in_array($gateway, ['stripe', 'razorpay'], true)) { abort(400, 'Invalid payment gateway.'); }
             $pay_function = 'pay_' . $gateway;
 
             $payment_id = $this->$pay_function($transaction, $total_payable, $request);
@@ -3010,7 +3368,7 @@ class SellPosController extends Controller
 
             //update product stock
                 foreach ($transaction->sell_lines as $sell_line) {
-                $decrease_qty = $sell_line->quantity - ($sell_line->quantity_returned ?? 0);
+                $decrease_qty = max(0, $sell_line->quantity - ($sell_line->quantity_returned ?? 0)) + (float)($sell_line->free_quantity ?? 0);
 
                 if ($sell_line->product->enable_stock == 1) {
                     $this->productUtil->decreaseProductQuantity(

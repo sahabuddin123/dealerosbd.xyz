@@ -1,5 +1,19 @@
 <?php
 
+error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
+@ini_set('display_errors', '0');
+
+// Support subfolder rewrite (e.g. http://localhost/dealerosbd.xyz/ -> public/)
+if (
+    isset($_SERVER['SCRIPT_NAME'], $_SERVER['REQUEST_URI']) &&
+    preg_match('#^(.+)/public/index\.php$#', $_SERVER['SCRIPT_NAME'], $m) &&
+    strpos($_SERVER['REQUEST_URI'], $m[1] . '/public') !== 0 &&
+    strpos($_SERVER['REQUEST_URI'], $m[1]) === 0
+) {
+    $_SERVER['SCRIPT_NAME'] = $m[1] . '/index.php';
+    $_SERVER['PHP_SELF'] = $m[1] . '/index.php';
+}
+
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 

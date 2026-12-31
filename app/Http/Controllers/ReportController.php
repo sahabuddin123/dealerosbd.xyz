@@ -68,9 +68,9 @@ class ReportController extends Controller
 
         $permitted_locations = auth()->user()->permitted_locations();
 
-        $opening_stock_by_sp = $this->transactionUtil->getOpeningClosingStock($business_id, $day_before_start_date, $location_id, true, true, $permitted_locations);
+        $opening_stock_by_sp = $this->transactionUtil->getOpeningClosingStock($business_id, $day_before_start_date, $location_id, true, true, [], $permitted_locations);
 
-        $closing_stock_by_sp = $this->transactionUtil->getOpeningClosingStock($business_id, $end_date, $location_id, false, true, $permitted_locations);
+        $closing_stock_by_sp = $this->transactionUtil->getOpeningClosingStock($business_id, $end_date, $location_id, false, true, [], $permitted_locations);
 
         return [
             'opening_stock_by_sp' => $opening_stock_by_sp,
@@ -215,7 +215,8 @@ class ReportController extends Controller
 
             $total_unclaimed_tx_damage = floatval($unclaimed_tx_damage_query->sum('t.products_damage_amount') ?? 0);
             $total_effective_damage = $total_damage_claims + $total_unclaimed_tx_damage;
-            $total_subsidies = $total_company_discounts + $total_effective_damage;
+            // Only Company Trade Discounts are sales/profit subsidies; Damage is Stock Capital (By Purchase Price)
+            $total_subsidies = $total_company_discounts;
 
             $realized_sell = $sell_details['total_sell_inc_tax'] + $total_subsidies;
 
@@ -223,7 +224,8 @@ class ReportController extends Controller
                 'total' => $sell_details['total_sell_inc_tax'] - $total_sell_return_inc_tax - ($purchase_details['total_purchase_inc_tax'] - $total_purchase_return_inc_tax),
                 'due' => $sell_details['invoice_due'] - $purchase_details['purchase_due'],
                 'realized_surplus' => $realized_sell - ($purchase_details['total_purchase_inc_tax'] - $total_purchase_return_inc_tax),
-                'total_subsidies' => $total_subsidies
+                'total_subsidies' => $total_subsidies,
+                'damage_capital' => $total_effective_damage,
             ];
 
             return [
@@ -232,6 +234,7 @@ class ReportController extends Controller
                 'total_purchase_return' => $total_purchase_return_inc_tax,
                 'total_sell_return' => $total_sell_return_inc_tax,
                 'total_subsidies' => $total_subsidies,
+                'damage_capital' => $total_effective_damage,
                 'realized_sell' => $realized_sell,
                 'difference' => $difference,
             ];
@@ -3236,11 +3239,13 @@ class ReportController extends Controller
             ->where('transaction_sell_lines.children_type', '!=', 'combo');
 
         $cost_expr = 'COALESCE(NULLIF(PL.purchase_price_inc_tax, 0), NULLIF(V.dp, 0), V.default_purchase_price, 0)';
+        // Cap mapped TSPL qty at net sold qty so company-returnable free_quantity does not distort trading profit/COGS
+        $sold_qty_expr = 'LEAST(IF(TSPL.id IS NOT NULL, (TSPL.quantity - COALESCE(TSPL.qty_returned, 0)), GREATEST(0, transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0))), GREATEST(0, transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0)))';
 
         $query->select([
-            DB::raw('SUM(IF(TSPL.id IS NOT NULL, (TSPL.quantity - COALESCE(TSPL.qty_returned, 0)), (transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0)))) as total_qty_sold'),
-            DB::raw('SUM(IF(TSPL.id IS NOT NULL, (TSPL.quantity - COALESCE(TSPL.qty_returned, 0)), (transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0))) * transaction_sell_lines.unit_price_inc_tax) as total_selling_price'),
-            DB::raw("SUM(IF(TSPL.id IS NOT NULL, (TSPL.quantity - COALESCE(TSPL.qty_returned, 0)), (transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0))) * {$cost_expr}) as total_cogs"),
+            DB::raw("SUM({$sold_qty_expr}) as total_qty_sold"),
+            DB::raw("SUM({$sold_qty_expr} * transaction_sell_lines.unit_price_inc_tax) as total_selling_price"),
+            DB::raw("SUM({$sold_qty_expr} * {$cost_expr}) as total_cogs"),
             DB::raw("SUM(IF (TSPL.id IS NULL AND P.type='combo', ( 
                 SELECT Sum((tspl2.quantity - tspl2.qty_returned) * (tsl.unit_price_inc_tax - pl2.purchase_price_inc_tax)) AS total
                     FROM transaction_sell_lines AS tsl
@@ -3248,7 +3253,7 @@ class ReportController extends Controller
                     ON tsl.id=tspl2.sell_line_id 
                     JOIN purchase_lines AS pl2 
                     ON tspl2.purchase_line_id = pl2.id 
-                    WHERE tsl.parent_sell_line_id = transaction_sell_lines.id), IF(TSPL.id IS NOT NULL, (TSPL.quantity - COALESCE(TSPL.qty_returned, 0)), (transaction_sell_lines.quantity - COALESCE(transaction_sell_lines.quantity_returned, 0))) * (transaction_sell_lines.unit_price_inc_tax - {$cost_expr}) )) AS gross_profit")
+                    WHERE tsl.parent_sell_line_id = transaction_sell_lines.id), {$sold_qty_expr} * (transaction_sell_lines.unit_price_inc_tax - {$cost_expr}) )) AS gross_profit")
         ]);
 
         $permitted_locations = auth()->user()->permitted_locations();
@@ -3822,7 +3827,7 @@ class ReportController extends Controller
 
         $permitted_locations = auth()->user()->permitted_locations();
         //Get Closing stock
-        $closing_stock_by_pp = $this->transactionUtil->getOpeningClosingStock(
+        $closing_stock_by_pp_base = floatval($this->transactionUtil->getOpeningClosingStock(
             $business_id,
             $end_date,
             $location_id,
@@ -3830,8 +3835,8 @@ class ReportController extends Controller
             false,
             $filters,
             $permitted_locations
-        );
-        $closing_stock_by_sp = $this->transactionUtil->getOpeningClosingStock(
+        ) ?? 0);
+        $closing_stock_by_sp = floatval($this->transactionUtil->getOpeningClosingStock(
             $business_id,
             $end_date,
             $location_id,
@@ -3839,12 +3844,44 @@ class ReportController extends Controller
             true,
             $filters,
             $permitted_locations
-        );
-        $potential_profit = $closing_stock_by_sp - $closing_stock_by_pp;
+        ) ?? 0);
+
+        // Add unsettled invoice-level Damage Capital to Closing Stock (By Purchase Price)
+        // when no product-attribute filter (category/brand/unit) is restricting to a subset of SKUs.
+        $has_product_filter = ! empty($filters['category_id'])
+            || ! empty($filters['sub_category_id'])
+            || ! empty($filters['brand_id'])
+            || ! empty($filters['unit_id']);
+
+        $damage_capital = $has_product_filter
+            ? 0.0
+            : $this->transactionUtil->getUnsettledDamageCapital(
+                $business_id,
+                $end_date,
+                $location_id,
+                $permitted_locations
+            );
+
+        $free_goods_amount_capital = $has_product_filter
+            ? 0.0
+            : $this->transactionUtil->getFreeGoodsAmountCapital(
+                $business_id,
+                $end_date,
+                $location_id,
+                $permitted_locations
+            );
+
+        $closing_stock_by_pp = $closing_stock_by_pp_base + $damage_capital + $free_goods_amount_capital;
+
+        // Potential profit reflects sellable product inventory (Base SP - Base PP) so Damage/Free-Goods Capital does not distort margin
+        $potential_profit = $closing_stock_by_sp - $closing_stock_by_pp_base;
         $profit_margin = empty($closing_stock_by_sp) ? 0 : ($potential_profit / $closing_stock_by_sp) * 100;
 
         return [
             'closing_stock_by_pp' => $closing_stock_by_pp,
+            'closing_stock_by_pp_base' => $closing_stock_by_pp_base,
+            'damage_capital' => $damage_capital,
+            'free_goods_amount_capital' => $free_goods_amount_capital,
             'closing_stock_by_sp' => $closing_stock_by_sp,
             'potential_profit' => $potential_profit,
             'profit_margin' => $profit_margin,

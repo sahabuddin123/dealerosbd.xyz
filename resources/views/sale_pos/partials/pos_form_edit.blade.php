@@ -20,7 +20,12 @@
 					<button type="button" class="btn btn-default bg-white btn-flat add_new_customer" data-name=""  @if(!auth()->user()->can('customer.create')) disabled @endif><i class="fa fa-plus-circle text-primary fa-lg"></i></button>
 				</span>
 			</div>
-			<small class="text-danger @if(empty($customer_due)) hide @endif contact_due_text"><strong>@lang('account.customer_due'):</strong> <span>{{$customer_due ?? ''}}</span></small>
+			<input type="hidden" id="pos_edit_transaction_id" value="{{ $transaction->id }}">
+			<input type="hidden" id="pos_edit_invoice_no" value="{{ $transaction->invoice_no }}">
+			<input type="hidden" id="pos_edit_original_contact_id" value="{{ $transaction->contact_id }}">
+			<input type="hidden" id="pos_edit_tx_saved_due" value="{{ $tx_saved_due ?? 0 }}">
+			<input type="hidden" id="pos_initial_customer_due_raw" value="{{ $customer_due_raw ?? 0 }}">
+			<small class="text-danger @if(empty($customer_due)) hide @endif contact_due_text" data-db-due="{{ $customer_due_raw ?? 0 }}"><strong>@lang('account.customer_due'):</strong> <span class="contact_due_amount">{{$customer_due ?? ''}}</span><span class="contact_due_live_delta" style="margin-left: 5px; font-weight: 700;"></span></small>
 		</div>
 	</div>
 	<div class="col-md-8">
@@ -175,6 +180,33 @@
         @endif
     @endforeach
 @endif
+<div class="pos-edit-bulk-bar">
+	<span class="control-label"><i class="fa fa-bolt text-info"></i> Load Brand / Company (Default Qty = 0):</span>
+	<div class="pos-bulk-load-wrap" style="max-width: 340px; flex: 1;">
+		<select id="pos_bulk_load_selector" class="form-control input-sm select2" style="width: 100%;">
+			<option value="">Select Brand or Company...</option>
+			@if(!empty($dealership_companies))
+				<optgroup label="Companies">
+					@foreach($dealership_companies as $comp_id => $comp_name)
+						@if(!empty($comp_id))
+							<option value="company:{{ $comp_id }}">{{ $comp_name }}</option>
+						@endif
+					@endforeach
+				</optgroup>
+			@endif
+			@if(!empty($bulk_brands) && count($bulk_brands) > 0)
+				<optgroup label="Brands">
+					@foreach($bulk_brands as $brand_id => $brand_name)
+						<option value="brand:{{ $brand_id }}">{{ $brand_name }}</option>
+					@endforeach
+				</optgroup>
+			@endif
+		</select>
+		<button type="button" id="pos_bulk_load_btn" class="btn btn-xs btn-primary pos-bulk-load-btn" title="Load all products of selected Brand / Company (Default Qty = 0)">
+			<i class="fa fa-download"></i>
+		</button>
+	</div>
+</div>
 <div class="pos-cart-container pos_product_div">
 	<input type="hidden" name="sell_price_tax" id="sell_price_tax" value="{{$business_details->sell_price_tax}}">
 	<input type="hidden" id="product_row_count" value="{{count($sell_details)}}">
@@ -189,6 +221,10 @@
 	<div class="pos-cart-header-strip">
 		<div class="pos-cart-header-title">
 			<i class="fa fa-shopping-basket text-primary"></i> PRODUCTS IN SALE (<span class="total_items_count">{{count($sell_details)}}</span>)
+			<span id="pos_loaded_summary_badge" class="pos-loaded-summary-badge hide"></span>
+			<button type="button" id="pos_clear_zero_qty_btn" class="btn btn-xs btn-default pos-clear-zero-btn hide" title="Remove all 0-qty rows from the list">
+				<i class="fa fa-times-circle"></i> Remove 0-Qty (<span class="pos_zero_qty_count">0</span>)
+			</button>
 		</div>
 		<div class="pos-cart-header-cols">
 			<span class="col-prod">PRODUCT / PACK</span>
@@ -264,6 +300,13 @@
 			<div class="stat-data">
 				<span class="stat-label">Sold Qty</span>
 				<span class="stat-val total_sold_quantity">0.00</span>
+			</div>
+		</div>
+		<div class="pos-stat-card pos-stat-card-free">
+			<span class="stat-icon">🎁</span>
+			<div class="stat-data">
+				<span class="stat-label">Free Qty</span>
+				<span class="stat-val total_free_quantity">0.00</span>
 			</div>
 		</div>
 		<div class="pos-stat-card pos-stat-card-subtotal">

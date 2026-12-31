@@ -1663,9 +1663,19 @@ class ContactController extends Controller
     {
         if (request()->ajax()) {
             $business_id = request()->session()->get('user.business_id') ?? (auth()->check() ? auth()->user()->business_id : null);
-            $due = $this->transactionUtil->getContactDue($contact_id, $business_id);
+            if (empty($business_id) || ! Contact::where('business_id', $business_id)->where('id', $contact_id)->exists()) {
+                abort(403, 'Unauthorized action.');
+            }
+            $due = (float) $this->transactionUtil->getContactDue($contact_id, $business_id);
 
             $output = $due != 0 ? $this->transactionUtil->num_f($due, true) : '';
+
+            if (request()->boolean('raw')) {
+                return response()->json([
+                    'raw' => round($due, 4),
+                    'formatted' => $output,
+                ]);
+            }
 
             return $output;
         }

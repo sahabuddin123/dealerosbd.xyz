@@ -234,15 +234,19 @@
 
     @component('components.widget', ['class' => 'box-primary'])
         <div class="row">
-            <div class="col-sm-3 text-left">
-              <button type="button" class="btn btn-sm btn-primary" id="load_company_products_btn" title="Bulk load all items belonging to the selected Company/Principal" style="font-weight: 700;">
+            <div class="col-sm-12" style="margin-bottom: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
+              <button type="button" class="btn btn-sm btn-primary" id="load_company_products_btn" title="Bulk load all items belonging to the selected Company/Principal (default qty: 0)" style="font-weight: 700;">
                 <i class="fas fa-bolt text-yellow"></i> ⚡ Load All Company Products
               </button>
-              <button type="button" class="btn btn-sm btn-default" data-toggle="modal" data-target="#import_purchase_products_modal" style="margin-left: 5px;">
+              <button type="button" class="btn btn-sm btn-default" data-toggle="modal" data-target="#import_purchase_products_modal">
                 <i class="fa fa-file-excel"></i> @lang('product.import_products')
               </button>
+              <button type="button" class="btn btn-sm btn-warning" id="clear_zero_qty_rows_btn" style="display: none; font-weight: 700;" title="Remove all rows where Received Qty is 0">
+                <i class="fa fa-filter"></i> Remove 0-Qty Rows
+              </button>
+              <span id="purchase_active_rows_badge" class="label bg-green" style="display: none; font-size: 12px; padding: 5px 10px;"></span>
             </div>
-            <div class="col-sm-7">
+            <div class="col-sm-10">
               <div class="form-group">
                 <div class="input-group">
                   <span class="input-group-addon">
@@ -259,6 +263,15 @@
               </div>
             </div>
         </div>
+        <style>
+            #purchase_entry_table tbody tr.purchase-row-active { background-color: #ecfdf5 !important; }
+            #purchase_entry_table tbody tr.purchase-row-active .purchase_quantity { border-color: #10b981; font-weight: 700; color: #065f46; }
+            #purchase_entry_table tbody tr.purchase-row-zero { opacity: 0.78; }
+            .purchase-free-wrap { display: flex; align-items: center; margin-top: 4px; border: 1px solid #a7f3d0; border-radius: 4px; background: #ecfdf5; overflow: hidden; }
+            .purchase-free-wrap.has-free { border-color: #059669; background: #d1fae5; }
+            .purchase-free-tag { font-size: 10px; font-weight: 800; color: #065f46; padding: 0 5px; white-space: nowrap; }
+            .purchase-free-wrap .purchase_free_quantity { border: none !important; box-shadow: none !important; background: transparent !important; height: 24px; padding: 2px 5px; font-size: 12px; font-weight: 700; color: #065f46; text-align: right; }
+        </style>
 
         <div class="row">
             <div class="col-sm-12">
@@ -268,9 +281,21 @@
               <div class="pull-right col-md-5">
                 <table class="pull-right col-md-12">
                   <tr>
-                    <th class="col-md-7 text-right">@lang( 'lang_v1.total_items' ):</th>
+                    <th class="col-md-7 text-right">@lang( 'lang_v1.total_items' ) (Billed):</th>
                     <td class="col-md-5 text-left">
                       <span id="total_quantity" class="display_currency" data-currency_symbol="false"></span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th class="col-md-7 text-right" style="color: #059669;"><i class="fa fa-gift"></i> Total Free Qty (Bonus):</th>
+                    <td class="col-md-5 text-left">
+                      <span id="total_free_quantity" style="color: #059669; font-weight: 800;">0.00</span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th class="col-md-7 text-right" style="color: #1d4ed8;">Total Stock In (Billed + Free):</th>
+                    <td class="col-md-5 text-left">
+                      <span id="total_stock_in_quantity" style="color: #1d4ed8; font-weight: 800;">0.00</span>
                     </td>
                   </tr>
                   <tr class="hide">

@@ -43,8 +43,13 @@
         <tbody>
     <?php $row_count = 0; ?>
     @foreach($purchase->purchase_lines as $purchase_line)
-        <tr @if(!empty($purchase_line->purchase_order_line) && !empty($common_settings['enable_purchase_order'])) data-purchase_order_id="{{$purchase_line->purchase_order_line->transaction_id}}" @endif  @if(!empty($purchase_line->purchase_requisition_line) && !empty($common_settings['enable_purchase_requisition'])) data-purchase_requisition_id="{{$purchase_line->purchase_requisition_line->transaction_id}}" @endif>
-            <td><span class="sr_number"></span></td>
+        <tr class="purchase-row-active" @if(!empty($purchase_line->purchase_order_line) && !empty($common_settings['enable_purchase_order'])) data-purchase_order_id="{{$purchase_line->purchase_order_line->transaction_id}}" @endif  @if(!empty($purchase_line->purchase_requisition_line) && !empty($common_settings['enable_purchase_requisition'])) data-purchase_requisition_id="{{$purchase_line->purchase_requisition_line->transaction_id}}" @endif>
+            <td style="white-space: nowrap;">
+                <span class="sr_number"></span>
+                <button type="button" class="btn btn-xs btn-danger remove_purchase_entry_row" title="Remove this product row" style="padding: 0 5px; margin-left: 4px; line-height: 1.4;">
+                    <i class="fa fa-trash" style="font-size: 10px;"></i>
+                </button>
+            </td>
             <td>
                 {{ $purchase_line->product->name }} ({{$purchase_line->variations->sub_sku}})
                 @if( $purchase_line->product->type == 'variable') 
@@ -62,7 +67,7 @@
                 @endif
 
                 {!! Form::hidden('purchases[' . $loop->index . '][product_id]', $purchase_line->product_id ); !!}
-                {!! Form::hidden('purchases[' . $loop->index . '][variation_id]', $purchase_line->variation_id ); !!}
+                {!! Form::hidden('purchases[' . $loop->index . '][variation_id]', $purchase_line->variation_id, ['class' => 'hidden_variation_id'] ); !!}
                 {!! Form::hidden('purchases[' . $loop->index . '][purchase_line_id]',
                 $purchase_line->id); !!}
 
@@ -90,6 +95,20 @@
                     data-msg-max-value="{{__('lang_v1.max_quantity_quantity_allowed', ['quantity' => $max_quantity])}}" 
                 @endif
                 >
+
+                @if(empty($is_purchase_order))
+                @php $line_free_qty = (float) ($purchase_line->free_quantity ?? 0); @endphp
+                <div class="purchase-free-wrap {{ $line_free_qty > 0 ? 'has-free' : '' }}" title="Free / Bonus Qty from Company (Added to Stock, ৳0 Supplier Cost)">
+                    <span class="purchase-free-tag"><i class="fa fa-gift"></i> Free</span>
+                    <input type="text"
+                        name="purchases[{{$loop->index}}][free_quantity]"
+                        value="{{@format_quantity($line_free_qty)}}"
+                        class="form-control input-sm purchase_free_quantity input_number"
+                        placeholder="0"
+                        data-rule-abs_digit={{$check_decimal}}
+                        data-msg-abs_digit="{{__('lang_v1.decimal_value_not_allowed')}}">
+                </div>
+                @endif
 
                 <input type="hidden" class="base_unit_cost" value="{{$purchase_line->variations->default_purchase_price}}">
                 @if(!empty($purchase_line->sub_units_options))
@@ -248,7 +267,11 @@
                 </td>
             @endif
             @endif
-            <td><i class="fa fa-times remove_purchase_entry_row text-danger" title="Remove" style="cursor:pointer;"></i></td>
+            <td>
+                <button type="button" class="btn btn-xs btn-danger remove_purchase_entry_row" title="Remove this product row">
+                    <i class="fa fa-trash"></i>
+                </button>
+            </td>
         </tr>
         <?php $row_count = $loop->index + 1 ; ?>
     @endforeach
