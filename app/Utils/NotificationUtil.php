@@ -295,25 +295,46 @@ class NotificationUtil extends Util
 
         //Check if prefered email setting is superadmin email settings
         if (! empty($is_superadmin_settings_allowed) && ! empty($email_settings['use_superadmin_settings']) && $check_superadmin) {
-            $email_settings['mail_driver'] = config('mail.mailers.smtp.transport');
+            $email_settings['mail_driver'] = config('mail.default', 'smtp');
             $email_settings['mail_host'] = config('mail.mailers.smtp.host');
             $email_settings['mail_port'] = config('mail.mailers.smtp.port');
             $email_settings['mail_username'] = config('mail.mailers.smtp.username');
             $email_settings['mail_password'] = config('mail.mailers.smtp.password');
             $email_settings['mail_encryption'] = config('mail.mailers.smtp.encryption');
-            $email_settings['mail_from_address'] = config('mail.mailers.smtp.address');
+            $email_settings['mail_from_address'] = config('mail.from.address', config('mail.mailers.smtp.address'));
+            $email_settings['mail_from_name'] = ! empty($email_settings['mail_from_name']) ? $email_settings['mail_from_name'] : config('mail.from.name');
         }
 
-        $mail_driver = ! empty($email_settings['mail_driver']) ? $email_settings['mail_driver'] : 'smtp';
-        Config::set('mail.driver', $mail_driver);
-        Config::set('mail.host', $email_settings['mail_host']);
-        Config::set('mail.port', $email_settings['mail_port']);
-        Config::set('mail.username', $email_settings['mail_username']);
-        Config::set('mail.password', $email_settings['mail_password']);
-        Config::set('mail.encryption', $email_settings['mail_encryption']);
+        $mail_driver = ! empty($email_settings['mail_driver']) ? $email_settings['mail_driver'] : config('mail.default', 'smtp');
+        $mail_host = ! empty($email_settings['mail_host']) ? $email_settings['mail_host'] : config('mail.mailers.smtp.host');
+        $mail_port = ! empty($email_settings['mail_port']) ? $email_settings['mail_port'] : config('mail.mailers.smtp.port');
+        $mail_username = ! empty($email_settings['mail_username']) ? $email_settings['mail_username'] : config('mail.mailers.smtp.username');
+        $mail_password = ! empty($email_settings['mail_password']) ? $email_settings['mail_password'] : config('mail.mailers.smtp.password');
+        $mail_encryption = isset($email_settings['mail_encryption']) && $email_settings['mail_encryption'] !== '' ? $email_settings['mail_encryption'] : config('mail.mailers.smtp.encryption');
+        $mail_from_address = ! empty($email_settings['mail_from_address']) ? $email_settings['mail_from_address'] : config('mail.from.address');
+        $mail_from_name = ! empty($email_settings['mail_from_name']) ? $email_settings['mail_from_name'] : config('mail.from.name');
 
-        Config::set('mail.from.address', $email_settings['mail_from_address']);
-        Config::set('mail.from.name', $email_settings['mail_from_name']);
+        // Set Laravel 9+ mailer config keys as well as legacy keys
+        Config::set('mail.default', $mail_driver);
+        Config::set('mail.driver', $mail_driver);
+        Config::set('mail.mailers.smtp.host', $mail_host);
+        Config::set('mail.mailers.smtp.port', $mail_port);
+        Config::set('mail.mailers.smtp.username', $mail_username);
+        Config::set('mail.mailers.smtp.password', $mail_password);
+        Config::set('mail.mailers.smtp.encryption', $mail_encryption);
+        Config::set('mail.mailers.smtp.address', $mail_from_address);
+        Config::set('mail.host', $mail_host);
+        Config::set('mail.port', $mail_port);
+        Config::set('mail.username', $mail_username);
+        Config::set('mail.password', $mail_password);
+        Config::set('mail.encryption', $mail_encryption);
+
+        Config::set('mail.from.address', $mail_from_address);
+        Config::set('mail.from.name', $mail_from_name);
+
+        if (class_exists(\Illuminate\Support\Facades\Mail::class)) {
+            \Illuminate\Support\Facades\Mail::purge($mail_driver);
+        }
     }
 
     public function replaceHmsBookingTags($data, $transaction, $adults, $childrens, $customer){
