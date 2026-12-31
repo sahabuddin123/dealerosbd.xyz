@@ -323,7 +323,7 @@ class ContactController extends Controller
             ($has_no_sell_from == 'one_month' && (auth()->user()->can('customer_with_no_sell_one_month') || auth()->user()->can('customer_irrespective_of_sell')))
             ) {
             $from_transaction_date = \Carbon::now()->subDays(30)->format('Y-m-d');
-            $query->havingRaw("max_transaction_date < '{$from_transaction_date}'")
+            $query->havingRaw('max_transaction_date < ?', [$from_transaction_date])
                      ->orHavingRaw('transaction_date IS NULL');
         }
 
@@ -332,7 +332,7 @@ class ContactController extends Controller
             ($has_no_sell_from == 'three_months' && (auth()->user()->can('customer_with_no_sell_three_month') || auth()->user()->can('customer_irrespective_of_sell')))
         ) {
             $from_transaction_date = \Carbon::now()->subMonths(3)->format('Y-m-d');
-            $query->havingRaw("max_transaction_date < '{$from_transaction_date}'")
+            $query->havingRaw('max_transaction_date < ?', [$from_transaction_date])
                      ->orHavingRaw('transaction_date IS NULL');
         }
 
@@ -341,7 +341,7 @@ class ContactController extends Controller
             ($has_no_sell_from == 'six_months' && (auth()->user()->can('customer_with_no_sell_six_month') || auth()->user()->can('customer_irrespective_of_sell')))
         ) {
             $from_transaction_date = \Carbon::now()->subMonths(6)->format('Y-m-d');
-            $query->havingRaw("max_transaction_date < '{$from_transaction_date}'")
+            $query->havingRaw('max_transaction_date < ?', [$from_transaction_date])
                      ->orHavingRaw('transaction_date IS NULL');
         }
 
@@ -349,7 +349,7 @@ class ContactController extends Controller
             ($has_no_sell_from == 'one_year' && (auth()->user()->can('customer_with_no_sell_one_year') || auth()->user()->can('customer_irrespective_of_sell')))
         ) {
             $from_transaction_date = \Carbon::now()->subYear()->format('Y-m-d');
-            $query->havingRaw("max_transaction_date < '{$from_transaction_date}'")
+            $query->havingRaw('max_transaction_date < ?', [$from_transaction_date])
                      ->orHavingRaw('transaction_date IS NULL');
         }
 

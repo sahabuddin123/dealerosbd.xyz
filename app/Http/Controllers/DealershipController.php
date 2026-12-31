@@ -50,6 +50,42 @@ class DealershipController extends Controller
         $this->contactUtil = $contactUtil;
     }
 
+    /**
+     * Resolve authenticated tenant business_id or fail closed (403).
+     */
+    private function resolveBusinessId(): int
+    {
+        $business_id = request()->hasSession()
+            ? request()->session()->get('user.business_id')
+            : session('user.business_id');
+
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
+
+        return (int) $business_id;
+    }
+
+    /**
+     * Require superadmin, business admin, or at least one explicit permission.
+     */
+    private function authorizeAction(array $permissions): void
+    {
+        $user = auth()->user();
+        if (! $user) {
+            abort(403, 'Unauthorized action.');
+        }
+        if ($user->can('superadmin') || $this->businessUtil->is_admin($user)) {
+            return;
+        }
+        foreach ($permissions as $perm) {
+            if ($user->can($perm)) {
+                return;
+            }
+        }
+        abort(403, 'Unauthorized action.');
+    }
+
     // ==========================================
     // 1. COMPANY MANAGEMENT
     // ==========================================
@@ -107,7 +143,8 @@ class DealershipController extends Controller
 
     public function companiesStore(Request $request)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['brand.create', 'product.create', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $input = $request->only(['name', 'code', 'supplier_id', 'contact_person', 'mobile', 'email', 'address', 'default_commission_percent', 'credit_limit', 'description', 'is_active']);
@@ -148,7 +185,8 @@ class DealershipController extends Controller
 
     public function companiesUpdate(Request $request, $id)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['brand.update', 'product.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $company = DealershipCompany::where('business_id', $business_id)->findOrFail($id);
@@ -264,7 +302,8 @@ class DealershipController extends Controller
 
     public function companiesSyncAllBrands(Request $request)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['brand.create', 'brand.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $brands = Brands::where('business_id', $business_id)->get();
@@ -339,7 +378,8 @@ class DealershipController extends Controller
 
     public function companiesDestroy($id)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['brand.delete', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $company = DealershipCompany::where('business_id', $business_id)->findOrFail($id);
@@ -638,7 +678,8 @@ class DealershipController extends Controller
 
     public function dsrsStore(Request $request)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['user.create', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $input = $request->only(['surname', 'first_name', 'last_name', 'email', 'contact_number', 'address_line_1', 'cmmsn_percent', 'dsr_target', 'assigned_routes']);
@@ -697,10 +738,15 @@ class DealershipController extends Controller
 
     public function dsrsUpdate(Request $request, $id)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['user.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
-            $dsr = User::where('business_id', $business_id)->findOrFail($id);
+            $dsr = User::where('business_id', $business_id)
+                ->where(function ($q) {
+                    $q->where('is_dsr', 1)->orWhere('is_cmmsn_agnt', 1);
+                })
+                ->findOrFail($id);
             $input = $request->only(['surname', 'first_name', 'last_name', 'email', 'contact_number', 'address_line_1', 'cmmsn_percent', 'dsr_target', 'assigned_routes']);
 
             if (!empty($request->input('assigned_company_ids'))) {
@@ -795,7 +841,8 @@ class DealershipController extends Controller
 
     public function dsrsConvertCustomers(Request $request)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['user.create', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             // Fetch all customers except Walk-in customer
@@ -927,10 +974,15 @@ class DealershipController extends Controller
 
     public function dsrsDestroy($id)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['user.delete', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
-            $dsr = User::where('business_id', $business_id)->findOrFail($id);
+            $dsr = User::where('business_id', $business_id)
+                ->where(function ($q) {
+                    $q->where('is_dsr', 1)->orWhere('is_cmmsn_agnt', 1);
+                })
+                ->findOrFail($id);
 
             $has_transactions = Transaction::where('business_id', $business_id)
                 ->where(function($q) use ($id) {
@@ -1319,7 +1371,8 @@ class DealershipController extends Controller
 
     public function priceManagerUpdate(Request $request)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['product.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $prices = $request->input('prices', []);
@@ -1507,7 +1560,8 @@ class DealershipController extends Controller
 
     public function claimsStore(Request $request)
     {
-        $business_id = request()->session()->get('user.business_id');
+        $this->authorizeAction(['sell.create', 'sell.update', 'purchase.create']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $input = $request->only(['company_id', 'dsr_user_id', 'contact_id', 'claim_type', 'claim_date', 'notes']);
@@ -1578,7 +1632,7 @@ class DealershipController extends Controller
 
     public function claimsShow($id)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = $this->resolveBusinessId();
         $claim = DealershipClaim::where('business_id', $business_id)
             ->with(['company', 'dsr', 'contact', 'lines.product', 'lines.variation'])
             ->findOrFail($id);
@@ -1588,7 +1642,8 @@ class DealershipController extends Controller
 
     public function claimsUpdateStatus(Request $request, $id)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $this->authorizeAction(['sell.update', 'purchase.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
 
         try {
             $claim = DealershipClaim::where('business_id', $business_id)->findOrFail($id);
@@ -1619,7 +1674,8 @@ class DealershipController extends Controller
 
     public function claimsSettlementCreate(Request $request)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $this->authorizeAction(['sell.update', 'purchase.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
         $company_id = $request->input('company_id');
         $start_date = $request->input('start_date', date('Y-m-01'));
         $end_date = $request->input('end_date', date('Y-m-d'));
@@ -1702,7 +1758,8 @@ class DealershipController extends Controller
 
     public function claimsSettlementStore(Request $request)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $this->authorizeAction(['sell.update', 'purchase.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
         $user_id = auth()->id();
 
         try {
@@ -1910,7 +1967,7 @@ class DealershipController extends Controller
 
     public function claimsSettlementShow($id)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = $this->resolveBusinessId();
 
         $settlement = DealershipClaimSettlement::where('business_id', $business_id)
             ->with([
@@ -1978,7 +2035,8 @@ class DealershipController extends Controller
 
     public function claimsSettlementConfirmReceived(Request $request, $id)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $this->authorizeAction(['sell.update', 'purchase.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
         $user_id = auth()->id();
 
         try {
@@ -2027,7 +2085,8 @@ class DealershipController extends Controller
 
     public function claimsSettlementMarkApplied(Request $request, $id)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $this->authorizeAction(['sell.update', 'purchase.update', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
         $user_id = auth()->id();
 
         try {
@@ -2067,7 +2126,8 @@ class DealershipController extends Controller
 
     public function claimsSettlementReverse(Request $request, $id)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $this->authorizeAction(['sell.delete', 'purchase.delete', 'business_settings.access']);
+        $business_id = $this->resolveBusinessId();
         $user_id = auth()->id();
 
         try {
@@ -2157,7 +2217,7 @@ class DealershipController extends Controller
 
     public function reportCompanyClaimsStatement(Request $request)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = $this->resolveBusinessId();
         $company_id = $request->input('company_id');
 
         $parsed = $this->parseDateRange($request, date('Y-m-01'), date('Y-m-d'));
@@ -2606,7 +2666,7 @@ class DealershipController extends Controller
 
     public function reportCompanyDueAging(Request $request)
     {
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = $this->resolveBusinessId();
         $company_id = $request->input('company_id');
         $companies = DealershipCompany::forDropdown($business_id, true, true);
 

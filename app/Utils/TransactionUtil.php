@@ -4202,11 +4202,14 @@ class TransactionUtil extends Util
             $next_day = \Carbon::createFromFormat('Y-m-d', $date)->addDay()->format('Y-m-d');
 
             $query->where(function ($query) use ($date, $next_day) {
-                $query->whereRaw("date(transaction_date) <= '$date'")
-                    ->orWhereRaw("date(transaction_date) = '$next_day' AND purchase.type='opening_stock' ");
+                $query->whereDate('transaction_date', '<=', $date)
+                    ->orWhere(function ($oq) use ($next_day) {
+                        $oq->whereDate('transaction_date', '=', $next_day)
+                           ->where('purchase.type', 'opening_stock');
+                    });
             });
         } else {
-            $query->whereRaw("date(transaction_date) <= '$date'");
+            $query->whereDate('transaction_date', '<=', $date);
         }
 
         $query->select(

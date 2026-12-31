@@ -129,7 +129,10 @@ class ReportController extends Controller
             abort(403, 'Unauthorized action.');
         }
 
-        $business_id = $request->hasSession() ? $request->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = $request->hasSession() ? $request->session()->get('user.business_id') : session('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
 
         //Return the details in ajax call
         if ($request->ajax()) {
@@ -3435,14 +3438,14 @@ class ReportController extends Controller
         }
         if ($by == 'product') {
             $datatable->filterColumn('product', function ($query, $keyword) {
-                $query->whereRaw("IF(P.type='variable', CONCAT(P.name, ' - ', PV.name, ' - ', V.name, ' (', V.sub_sku, ')'), CONCAT(P.name, ' (', P.sku, ')')) LIKE '%{$keyword}%'");
+                $query->whereRaw("IF(P.type='variable', CONCAT(P.name, ' - ', PV.name, ' - ', V.name, ' (', V.sub_sku, ')'), CONCAT(P.name, ' (', P.sku, ')')) LIKE ?", ["%{$keyword}%"]);
             });
         }
         if ($by == 'customer') {
             $datatable->editColumn('customer', function ($row) {
-                $biz = !empty($row->supplier_business_name) ? '<small class="text-muted block">(' . $row->supplier_business_name . ')</small>' : '';
-                $mob = !empty($row->mobile) ? '<br><small class="text-muted"><i class="fa fa-phone"></i> ' . $row->mobile . '</small>' : '';
-                return '<strong>' . $row->customer . '</strong>' . $biz . $mob;
+                $biz = !empty($row->supplier_business_name) ? '<small class="text-muted block">(' . e($row->supplier_business_name) . ')</small>' : '';
+                $mob = !empty($row->mobile) ? '<br><small class="text-muted"><i class="fa fa-phone"></i> ' . e($row->mobile) . '</small>' : '';
+                return '<strong>' . e($row->customer) . '</strong>' . $biz . $mob;
             });
         }
         if ($by == 'service_staff') {

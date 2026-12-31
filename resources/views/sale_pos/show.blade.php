@@ -392,7 +392,7 @@
         <strong>{{ __( 'sale.sell_note')}}:</strong><br>
         <p class="well well-sm no-shadow bg-gray">
           @if($sell->additional_notes)
-            {!! nl2br($sell->additional_notes) !!}
+            {!! nl2br(e($sell->additional_notes)) !!}
           @else
             --
           @endif
@@ -402,7 +402,7 @@
         <strong>{{ __( 'sale.staff_note')}}:</strong><br>
         <p class="well well-sm no-shadow bg-gray">
           @if($sell->staff_note)
-            {!! nl2br($sell->staff_note) !!}
+            {!! nl2br(e($sell->staff_note)) !!}
           @else
             --
           @endif

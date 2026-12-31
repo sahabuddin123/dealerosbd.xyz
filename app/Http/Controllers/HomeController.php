@@ -69,7 +69,10 @@ class HomeController extends Controller
             return redirect()->action([\Modules\Crm\Http\Controllers\DashboardController::class, 'index']);
         }
 
-        $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+        $business_id = request()->hasSession() ? request()->session()->get('user.business_id') : session('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
 
         $is_admin = $this->businessUtil->is_admin(auth()->user());
 
@@ -366,7 +369,10 @@ class HomeController extends Controller
             $start = request()->start;
             $end = request()->end;
             $location_id = request()->location_id;
-            $business_id = request()->hasSession() ? request()->session()->get('user.business_id', 3) : (session('user.business_id') ?: 3);
+            $business_id = request()->hasSession() ? request()->session()->get('user.business_id') : session('user.business_id');
+        if (empty($business_id)) {
+            abort(403, 'Unauthorized action.');
+        }
 
             // get user id parameter
             $created_by = request()->user_id;

@@ -347,20 +347,6 @@ class SellPosController extends Controller
                 // ignore logging errors
             }
 
-            // Debug: log incoming company discount for troubleshooting
-            try {
-                \Log::debug('SellPosController@store - incoming company_discount_amount', ['company_discount_amount' => $request->input('company_discount_amount')]);
-            } catch (\Exception $e) {
-                // ignore logging errors
-            }
-            // Also write to a dedicated debug file to avoid noise in main logs
-            try {
-                $debugPath = storage_path('logs/company_discount_debug.log');
-                file_put_contents($debugPath, "[STORE REQUEST] " . date('Y-m-d H:i:s') . " - company_discount_amount: " . var_export($request->input('company_discount_amount'), true) . PHP_EOL, FILE_APPEND);
-            } catch (\Exception $e) {
-                // ignore file write errors
-            }
-
             $input['is_quotation'] = 0;
             //status is send as quotation from Add sales screen.
             if ($input['status'] == 'quotation') {
@@ -1549,37 +1535,7 @@ class SellPosController extends Controller
                 //Begin transaction
                 DB::beginTransaction();
 
-                // Debug incoming company discount on update (also write to file to avoid main log noise)
-                try {
-                    \Log::debug('SellPosController@update - incoming company_discount_amount', [
-                        'transaction_id' => $id,
-                        'incoming_company_discount_amount' => isset($input['company_discount_amount']) ? $input['company_discount_amount'] : null,
-                        'transaction_before_company_discount_amount' => isset($transaction_before) && isset($transaction_before->company_discount_amount) ? $transaction_before->company_discount_amount : null,
-                    ]);
-                } catch (\Exception $e) {
-                    // ignore logging errors
-                }
-                try {
-                    $debugPath = storage_path('logs/company_discount_debug.log');
-                    file_put_contents($debugPath, "[UPDATE REQUEST] " . date('Y-m-d H:i:s') . " - transaction_id: {$id} - incoming_company_discount_amount: " . var_export(isset($input['company_discount_amount']) ? $input['company_discount_amount'] : null, true) . " - before: " . var_export(isset($transaction_before) ? $transaction_before->company_discount_amount : null, true) . PHP_EOL, FILE_APPEND);
-                } catch (\Exception $e) {
-                    // ignore file write errors
-                }
-
                 $transaction = $this->transactionUtil->updateSellTransaction($id, $business_id, $input, $invoice_total, $user_id);
-
-                // Log persisted value after update
-                try {
-                    \Log::debug('SellPosController@update - updated transaction company_discount_amount', ['transaction_id' => $transaction->id, 'company_discount_amount' => $transaction->company_discount_amount]);
-                } catch (\Exception $e) {
-                    // ignore
-                }
-                try {
-                    $debugPath = storage_path('logs/company_discount_debug.log');
-                    file_put_contents($debugPath, "[UPDATE PERSISTED] " . date('Y-m-d H:i:s') . " - transaction_id: {$transaction->id} - company_discount_amount: " . var_export($transaction->company_discount_amount, true) . PHP_EOL, FILE_APPEND);
-                } catch (\Exception $e) {
-                    // ignore file write errors
-                }
 
                 //update service staff timer
                 if (!$is_direct_sale && $transaction->status == 'final') {
